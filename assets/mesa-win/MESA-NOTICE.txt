@@ -1,15 +1,15 @@
 Mesa3D software OpenGL renderer
 ================================
 
-This folder holds opengl32.dll and libgallium_wgl.dll: Mesa 3D 26.2.4, built for Windows by the mesa-dist-win project. They
+This folder holds opengl32.dll and libgallium_wgl.dll: Mesa 3D 26.2.5, built for Windows by the mesa-dist-win project. They
 are used only when this computer has no working hardware OpenGL, as a software renderer so the program can still draw its
 window. On a computer with a working GPU they are not used.
 
  * Mesa 3D         https://www.mesa3d.org/
-     source: https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.2.4
+     source: https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.2.5
  * mesa-dist-win   https://github.com/pal1000/mesa-dist-win
      the Windows build; MIT License, Copyright (c) pal1000
- * LLVM 22.1.8     https://llvm.org/
+ * LLVM 23.1.4     https://llvm.org/
      built into libgallium_wgl.dll for the llvmpipe renderer; Apache License 2.0 with LLVM Exceptions
 
 Licences

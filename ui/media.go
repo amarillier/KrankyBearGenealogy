@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
-	"io/ioutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +130,8 @@ func openMediaInViewer(w fyne.Window, media *store.Media) error {
 				ext = ".pdf"
 			case "video/mp4":
 				ext = ".mp4"
+			case "video/x-m4v":
+				ext = ".m4v"
 			case "video/quicktime":
 				ext = ".mov"
 			case "application/msword":
@@ -149,17 +150,11 @@ func openMediaInViewer(w fyne.Window, media *store.Media) error {
 				ext = filepath.Ext(media.Title)
 			}
 			
-			tmpFile, err := ioutil.TempFile("", "genealogy-media-*"+ext)
+			tmpPath, err := writeMediaTempFile(ext, media.FullImage)
 			if err != nil {
-				return fmt.Errorf("failed to create temporary file: %w", err)
+				return err
 			}
-			defer tmpFile.Close()
-			
-			if _, err := tmpFile.Write(media.FullImage); err != nil {
-				return fmt.Errorf("failed to write temporary file: %w", err)
-			}
-			
-			filePath = tmpFile.Name()
+			filePath = tmpPath
 		}
 		
 		// Open in default viewer
@@ -214,12 +209,13 @@ func showMediaLibrary(w fyne.Window, s *store.Store) {
 			viewBtn := widget.NewButton("View", nil)
 			editBtn := widget.NewButton("Edit", nil)
 			manageBtn := widget.NewButton("Manage Links", nil)
+			saveBtn := widget.NewButton("Save...", nil)
 			deleteBtn := widget.NewButton("Delete", nil)
 			
 			return container.NewHBox(
 				thumbnail,
 				container.NewVBox(title, info, linkedInfo),
-				container.NewVBox(viewBtn, editBtn, manageBtn, deleteBtn),
+				container.NewVBox(viewBtn, editBtn, manageBtn, saveBtn, deleteBtn),
 			)
 		},
 		func(id widget.ListItemID, item fyne.CanvasObject) {
@@ -304,13 +300,14 @@ func showMediaLibrary(w fyne.Window, s *store.Store) {
 			}
 			
 			// Set button actions
-			if len(right.Objects) < 4 {
+			if len(right.Objects) < 5 {
 				return
 			}
 			viewBtn := right.Objects[0].(*widget.Button)
 			editBtn := right.Objects[1].(*widget.Button)
 			manageBtn := right.Objects[2].(*widget.Button)
-			deleteBtn := right.Objects[3].(*widget.Button)
+			saveBtn := right.Objects[3].(*widget.Button)
+			deleteBtn := right.Objects[4].(*widget.Button)
 			
 			viewBtn.OnTapped = func() {
 				showMediaLibraryViewer(w, s, m.ID, func() {
@@ -337,6 +334,10 @@ func showMediaLibrary(w fyne.Window, s *store.Store) {
 					filteredMedia = allMedia
 					mediaGrid.Refresh()
 				})
+			}
+			
+			saveBtn.OnTapped = func() {
+				saveMediaToFile(w, s, m.ID)
 			}
 			
 			deleteBtn.OnTapped = func() {
@@ -460,10 +461,10 @@ func showGlobalMediaDialogWithCallback(w fyne.Window, s *store.Store, onSuccess 
 			// Generate placeholder thumbnail for non-images
 			ext := strings.ToLower(filepath.Ext(imagePath))
 			mediaType := "document"
-			if ext == ".mp4" || ext == ".mov" {
+			if isVideoExt(ext) {
 				mediaType = "video"
 			}
-			thumbnail = createPlaceholderThumbnail(mediaType)
+			thumbnail = thumbnailForNonImage(mediaType, fullImage)
 		}
 		
 		progress.Hide()
@@ -474,7 +475,7 @@ func showGlobalMediaDialogWithCallback(w fyne.Window, s *store.Store, onSuccess 
 	
 	fd.SetFilter(storage.NewExtensionFileFilter([]string{
 		".jpg", ".jpeg", ".png", ".gif", ".webp", 
-		".mp4", ".mov", 
+		".mp4", ".m4v", ".mov", 
 		".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}))
 	fd.Show()
 }
@@ -522,32 +523,21 @@ func showGlobalMediaMetadataDialog(w fyne.Window, s *store.Store, filename, full
 		func() int {
 			return len(filteredPeople)
 		},
-		func() fyne.CanvasObject {
-			check := widget.NewCheck("", nil)
-			label := widget.NewLabel("Name")
-			return container.NewHBox(check, label)
-		},
+		func() fyne.CanvasObject { return newCheckRow() },
 		func(id widget.ListItemID, item fyne.CanvasObject) {
 			if id >= len(filteredPeople) {
 				return
 			}
 			p := filteredPeople[id]
 			
-			hbox := item.(*fyne.Container)
-			check := hbox.Objects[0].(*widget.Check)
-			label := hbox.Objects[1].(*widget.Label)
-			
 			personName := fmt.Sprintf("%s %s", p.GivenName, p.Surname)
 			if p.BirthDate != "" {
 				personName += fmt.Sprintf(" (b. %s)", p.BirthDate)
 			}
-			label.SetText(personName)
-			
-			// Set checkbox state
-			check.Checked = selectedPeople[p.ID]
-			check.OnChanged = func(checked bool) {
+			// clicking the name ticks the box too
+			bindCheckRow(item, personName, selectedPeople[p.ID], func(checked bool) {
 				selectedPeople[p.ID] = checked
-			}
+			})
 		},
 	)
 	
@@ -619,7 +609,7 @@ func showGlobalMediaMetadataDialog(w fyne.Window, s *store.Store, filename, full
 		// Determine media type from file extension
 		ext := strings.ToLower(filepath.Ext(filename))
 		mediaType := "image" // default
-		if ext == ".mp4" || ext == ".mov" {
+		if isVideoExt(ext) {
 			mediaType = "video"
 		} else if ext == ".pdf" || ext == ".doc" || ext == ".docx" || ext == ".xls" || ext == ".xlsx" || ext == ".ppt" || ext == ".pptx" {
 			mediaType = "document"
@@ -761,6 +751,8 @@ func getMimeType(filename string) string {
 		return "application/pdf"
 	case ".mp4":
 		return "video/mp4"
+	case ".m4v":
+		return "video/x-m4v"
 	case ".mov":
 		return "video/quicktime"
 	case ".doc":
@@ -1013,10 +1005,10 @@ func showAddMediaDialog(w fyne.Window, s *store.Store, personID int64, onSuccess
 			// Generate placeholder thumbnail for non-images
 			ext := strings.ToLower(filepath.Ext(imagePath))
 			mediaType := "document"
-			if ext == ".mp4" || ext == ".mov" {
+			if isVideoExt(ext) {
 				mediaType = "video"
 			}
-			thumbnail = createPlaceholderThumbnail(mediaType)
+			thumbnail = thumbnailForNonImage(mediaType, fullImage)
 		}
 		
 		progress.Hide()
@@ -1027,7 +1019,7 @@ func showAddMediaDialog(w fyne.Window, s *store.Store, personID int64, onSuccess
 	
 	fd.SetFilter(storage.NewExtensionFileFilter([]string{
 		".jpg", ".jpeg", ".png", ".gif", ".webp", 
-		".mp4", ".mov", 
+		".mp4", ".m4v", ".mov", 
 		".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}))
 	fd.Show()
 }
@@ -1083,7 +1075,7 @@ func showMediaMetadataDialog(w fyne.Window, s *store.Store, personID int64, file
 		// Determine media type from file extension
 		ext := strings.ToLower(filepath.Ext(filename))
 		mediaType := "image" // default
-		if ext == ".mp4" || ext == ".mov" {
+		if isVideoExt(ext) {
 			mediaType = "video"
 		} else if ext == ".pdf" || ext == ".doc" || ext == ".docx" || ext == ".xls" || ext == ".xlsx" || ext == ".ppt" || ext == ".pptx" {
 			mediaType = "document"
@@ -1163,6 +1155,17 @@ func showEditMediaDialog(w fyne.Window, s *store.Store, mediaID int64, onSuccess
 		widget.NewLabel("Date Taken:"),
 		dateEntry,
 	)
+
+	// JPEG photos can also carry the date in their own EXIF data
+	var exifCheck *widget.Check
+	if isJPEGMedia(media) {
+		label := "Also write this date into the photo's EXIF data (needs a full YYYY-MM-DD date)"
+		if media.IsExternal {
+			label = "Also save a copy of the photo file with this date in its EXIF data (the original is not changed)"
+		}
+		exifCheck = widget.NewCheck(label, nil)
+		form.Add(exifCheck)
+	}
 	
 	dialog.ShowCustomConfirm("Edit Media", "Save", "Cancel", form, func(save bool) {
 		if !save {
@@ -1173,12 +1176,34 @@ func showEditMediaDialog(w fyne.Window, s *store.Store, mediaID int64, onSuccess
 		media.Description = descEntry.Text
 		media.DateTaken = dateEntry.Text
 		
+		result := "Media updated successfully"
+		copyDate := "" // set when a dated copy of a linked photo should be offered
+		if exifCheck != nil && exifCheck.Checked {
+			isoDate, full := fullISODate(dateEntry.Text)
+			switch {
+			case !full:
+				result += "\n\nThe date was not written into the photo: EXIF needs a complete date (YYYY-MM-DD)."
+			case media.IsExternal:
+				copyDate = isoDate
+			default:
+				if err := writeDateIntoStoredPhoto(media, isoDate); err != nil {
+					result += "\n\nThe date was not written into the photo: " + exifWriteMessage(err) + "."
+				} else {
+					result += "\n\nThe date was also written into the photo's EXIF data."
+				}
+			}
+		}
+		
 		if err := s.UpdateMedia(media); err != nil {
 			dialog.ShowError(err, w)
 			return
 		}
 		
-		dialog.ShowInformation("Success", "Media updated successfully", w)
+		if copyDate != "" {
+			offerDatedCopy(w, s, media, copyDate, onSuccess)
+			return
+		}
+		dialog.ShowInformation("Success", result, w)
 		if onSuccess != nil {
 			onSuccess()
 		}
@@ -1219,31 +1244,20 @@ func showManageLinksDialog(w fyne.Window, s *store.Store, mediaID int64, mediaTi
 		func() int {
 			return len(filteredPeople)
 		},
-		func() fyne.CanvasObject {
-			check := widget.NewCheck("", nil)
-			label := widget.NewLabel("Name")
-			return container.NewHBox(check, label)
-		},
+		func() fyne.CanvasObject { return newCheckRow() },
 		func(id widget.ListItemID, item fyne.CanvasObject) {
 			if id >= len(filteredPeople) {
 				return
 			}
 			p := filteredPeople[id]
 			
-			hbox := item.(*fyne.Container)
-			check := hbox.Objects[0].(*widget.Check)
-			label := hbox.Objects[1].(*widget.Label)
-			
 			personName := fmt.Sprintf("%s %s", p.GivenName, p.Surname)
 			if p.BirthDate != "" {
 				personName += fmt.Sprintf(" (b. %s)", p.BirthDate)
 			}
-			label.SetText(personName)
-			
-			check.Checked = linkedMap[p.ID]
-			check.OnChanged = func(checked bool) {
+			bindCheckRow(item, personName, linkedMap[p.ID], func(checked bool) {
 				linkedMap[p.ID] = checked
-			}
+			})
 		},
 	)
 	
@@ -1363,6 +1377,7 @@ func showMediaLibraryViewer(w fyne.Window, s *store.Store, mediaID int64, onRefr
 	if media.DateTaken != "" {
 		infoText += fmt.Sprintf(" | Date: %s", media.DateTaken)
 	}
+	infoText += exifInfoText(media)
 	infoLabel := widget.NewLabel(infoText)
 	infoLabel.Alignment = fyne.TextAlignCenter
 	
@@ -1391,7 +1406,8 @@ func showMediaLibraryViewer(w fyne.Window, s *store.Store, mediaID int64, onRefr
 	linkedLabel.TextStyle = fyne.TextStyle{Italic: true}
 	
 	content := container.NewBorder(
-		container.NewVBox(titleLabel, infoLabel, descLabel, linkedLabel, widget.NewSeparator()),
+		container.NewVBox(titleLabel, infoLabel, descLabel, linkedLabel,
+			container.NewCenter(newSaveMediaButton(w, s, media.ID)), widget.NewSeparator()),
 		nil, nil, nil,
 		container.NewScroll(imageWidget),
 	)
@@ -1448,6 +1464,7 @@ func showMediaViewer(w fyne.Window, s *store.Store, mediaID int64, currentPerson
 	if media.DateTaken != "" {
 		infoText += fmt.Sprintf(" | Date: %s", media.DateTaken)
 	}
+	infoText += exifInfoText(media)
 	infoLabel := widget.NewLabel(infoText)
 	infoLabel.Alignment = fyne.TextAlignCenter
 	
@@ -1482,6 +1499,7 @@ func showMediaViewer(w fyne.Window, s *store.Store, mediaID int64, currentPerson
 		linkedLabel.TextStyle = fyne.TextStyle{Italic: true}
 		headerContent.Add(linkedLabel)
 	}
+	headerContent.Add(container.NewCenter(newSaveMediaButton(w, s, media.ID)))
 	headerContent.Add(widget.NewSeparator())
 	
 	content := container.NewBorder(

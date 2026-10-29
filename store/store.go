@@ -3,8 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,35 +24,8 @@ func boolFromInt(n int) bool {
 
 // Store wraps *sql.DB and provides simple helpers for the genealogy DB.
 type Store struct {
-	DB *sql.DB
-}
-
-// Open opens (and creates directories for) the sqlite DB at path.
-func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("mkdir data dir: %w", err)
-	}
-
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
-	// Allow a few concurrent connections for better UI responsiveness with background operations
-	// SQLite with WAL mode can handle multiple readers + one writer
-	db.SetMaxOpenConns(5)
-	db.SetMaxIdleConns(2)
-
-	// Enable foreign keys and WAL for better concurrency.
-	if _, err := db.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("enable foreign keys: %w", err)
-	}
-
-	if _, err := db.Exec("PRAGMA journal_mode = WAL;"); err != nil {
-		// non-fatal
-	}
-
-	return &Store{DB: db}, nil
+	DB        *sql.DB
+	encrypted bool // password-protected (SQLCipher); see engine.go
 }
 
 // Close closes the underlying DB.
@@ -2091,6 +2062,13 @@ func (s *Store) GetMediaThumbnail(id int64) ([]byte, error) {
 	var thumb []byte
 	err := s.DB.QueryRow(`SELECT thumbnail FROM media WHERE id=?`, id).Scan(&thumb)
 	return thumb, err
+}
+
+// SetMediaThumbnail replaces just the thumbnail of a media item, leaving its
+// image data untouched.
+func (s *Store) SetMediaThumbnail(id int64, thumbnail []byte) error {
+	_, err := s.DB.Exec(`UPDATE media SET thumbnail=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, thumbnail, id)
+	return err
 }
 
 // SetMediaDateTaken updates only the date taken of a media item, leaving its

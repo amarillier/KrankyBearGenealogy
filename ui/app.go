@@ -175,9 +175,27 @@ func GetMainWindow() fyne.Window {
 	return mainWindowRef
 }
 
-// RunApp starts a Fyne application with PAF-style tabbed interface.
+// RunApp starts a Fyne application with PAF-style tabbed interface. s is nil when
+// the last database is password protected: an unlock window asks for the password
+// first and then starts the normal window.
 func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string) {
-	w := a.NewWindow(fmt.Sprintf("KrankyBear Genealogy - %s", filepath.Base(dbPath)))
+	if s == nil {
+		cfg, _ := cfgInterface.(*config.Config)
+		if cfg == nil {
+			cfg = &config.Config{}
+		}
+		showUnlockWindow(a, cfg, dbPath)
+		return
+	}
+	runMain(a, s, cfgInterface, dbPath, true)
+}
+
+// runMain builds and shows the main window. startLoop is false when the event
+// loop is already running (after the unlock window).
+func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string, startLoop bool) {
+	w := a.NewWindow(windowTitleFor(dbPath, s.Encrypted()))
+	cleanupMediaTemp() // leftovers from a previous run that did not exit cleanly
+	a.Lifecycle().SetOnStopped(cleanupMediaTemp)
 	w.SetMaster()     // Set as master window, closes all child windows when closed
 	mainWindowRef = w // Store reference for system tray
 
@@ -196,7 +214,7 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 	people, err := getStore().GetPeople()
 	if err != nil {
 		w.SetContent(widget.NewLabel(fmt.Sprintf("Error loading people: %v", err)))
-		w.ShowAndRun()
+		showOrRun(w, startLoop)
 		return
 	}
 
@@ -262,6 +280,27 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 
 	// Background geocoding service
 	var backgroundGeocoder *store.BackgroundGeocoder
+	var reloadForPassword func(string, ...bool) // set once reloadWithDatabase exists
+	showPasswordDialog := func() {
+		showDatabasePasswordDialog(databaseEnv{
+			win:      w,
+			getStore: getStore,
+			getPath:  func() string { return dbPath },
+			reload:   func(p string, silent ...bool) { reloadForPassword(p, silent...) },
+			pauseBG: func() {
+				if backgroundGeocoder != nil {
+					backgroundGeocoder.Stop()
+				}
+			},
+			resumeBG: func() {
+				if backgroundGeocoder != nil {
+					backgroundGeocoder.Stop()
+				}
+				backgroundGeocoder = store.NewBackgroundGeocoder(getStore())
+				backgroundGeocoder.Start()
+			},
+		})
+	}
 
 	// Create views
 	var familyView *FamilyView
@@ -667,28 +706,49 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 	// Function to reload the app with a different database
 	// (Defined early so import buttons can reference it)
 	var reloadWithDatabase func(string, ...bool)
+	// A password-protected database is opened after its password prompt and parked
+	// here, then the reload below is run again to switch to it
+	var openedProtected *store.Store
 	reloadWithDatabase = func(newDBPath string, silent ...bool) {
 		showSuccessDialog := true
 		if len(silent) > 0 && silent[0] {
 			showSuccessDialog = false
 		}
+
+		// Open the new database first, so a wrong or cancelled password changes nothing
+		newStore := openedProtected
+		openedProtected = nil
+		if st, ok := preopenedStores[newDBPath]; ok {
+			newStore = st
+			delete(preopenedStores, newDBPath)
+		}
+		if newStore == nil {
+			if enc, _ := store.IsEncrypted(newDBPath); enc {
+				openProtectedWithPrompt(w, newDBPath, func(s *store.Store) {
+					openedProtected = s
+					reloadWithDatabase(newDBPath, silent...)
+				}, nil)
+				return
+			}
+			var err error
+			newStore, err = store.Open(newDBPath)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("Failed to open database: %w", err), w)
+				return
+			}
+		}
+
 		// Save the new database path to config
 		cfg.LastDatabase = newDBPath
 		cfg.AddRecentDatabase(newDBPath)
 		if err := cfg.Save(); err != nil {
+			newStore.Close()
 			dialog.ShowError(fmt.Errorf("Failed to save config: %w", err), w)
 			return
 		}
 
 		// Keep reference to old store to close it AFTER everything is set up
 		oldStore := getStore()
-
-		// Open new database
-		newStore, err := store.Open(newDBPath)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("Failed to open database: %w", err), w)
-			return
-		}
 
 		// Initialize schema for new database
 		if err := newStore.InitSchema(); err != nil {
@@ -715,7 +775,7 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 		backgroundGeocoder.Start()
 
 		// Update window title
-		w.SetTitle(fmt.Sprintf("KrankyBear Genealogy - %s", filepath.Base(dbPath)))
+		w.SetTitle(windowTitleFor(dbPath, getStore().Encrypted()))
 
 		// Recreate views with new store
 		familyView = NewFamilyView(getStore(), w, navigateToPerson)
@@ -784,6 +844,7 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 				fmt.Sprintf("Successfully switched to:\n%s\n\nRecent files menu will update on next restart.", filepath.Base(newDBPath)), w)
 		}
 	}
+	reloadForPassword = reloadWithDatabase
 
 	// Menu buttons for import/export (defined after reloadWithDatabase)
 	importBtn := widget.NewButton("Import GEDCOM", func() {
@@ -1055,7 +1116,7 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 	// Popup menu buttons for toolbar (defined after all individual buttons)
 	// File button - shows popup menu with file operations
 	fileBtn := widget.NewButton("📁 File", func() {
-		showFilePopupMenu(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, newDatabaseBtn, openDatabaseBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn)
+		showFilePopupMenu(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, showPasswordDialog, newDatabaseBtn, openDatabaseBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn)
 	})
 
 	// Media button - shows popup menu with media options
@@ -1165,7 +1226,7 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 	w.Resize(fyne.NewSize(1400, 850)) // Increased default size for better usability
 
 	// Setup system tray and menus (if supported)
-	setupMenus(a, w, cfg, newDatabaseBtn, openDatabaseBtn, backupBtn, restoreBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn, dataQualityBtn, livingStatusBtn, conflictsBtn, duplicatesBtn, descendantBtn, ancestorBtn, familyGroupBtn, timelineBtn, settingsBtn, getStore, navigateToPerson, refreshAll, func() int64 { return currentPersonID }, reloadWithDatabase)
+	setupMenus(a, w, cfg, newDatabaseBtn, openDatabaseBtn, backupBtn, restoreBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn, dataQualityBtn, livingStatusBtn, conflictsBtn, duplicatesBtn, descendantBtn, ancestorBtn, familyGroupBtn, timelineBtn, settingsBtn, getStore, navigateToPerson, refreshAll, func() int64 { return currentPersonID }, reloadWithDatabase, showPasswordDialog)
 
 	// Statistics dashboard button (for keyboard shortcut)
 	statsBtn := widget.NewButton("Statistics", func() {
@@ -1196,11 +1257,20 @@ func RunApp(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string)
 	backgroundGeocoder = store.NewBackgroundGeocoder(getStore())
 	backgroundGeocoder.Start()
 
-	w.ShowAndRun()
+	showOrRun(w, startLoop)
+}
+
+// showOrRun starts the event loop with w, or just shows w if the loop is already running.
+func showOrRun(w fyne.Window, startLoop bool) {
+	if startLoop {
+		w.ShowAndRun()
+		return
+	}
+	w.Show()
 }
 
 // setupMenus creates the system tray and window menus
-func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBBtn, backupBtn, restoreBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn, dataQBtn, livingStatusBtn, conflictsBtn, duplicatesBtn, descendantBtn, ancestorBtn, familyGroupBtn, timelineBtn, settingsBtn *widget.Button, getStore func() *store.Store, navigateToPerson func(int64), refreshAll func(), getCurrentPersonID func() int64, reloadWithDatabase func(string, ...bool)) {
+func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBBtn, backupBtn, restoreBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn, dataQBtn, livingStatusBtn, conflictsBtn, duplicatesBtn, descendantBtn, ancestorBtn, familyGroupBtn, timelineBtn, settingsBtn *widget.Button, getStore func() *store.Store, navigateToPerson func(int64), refreshAll func(), getCurrentPersonID func() int64, reloadWithDatabase func(string, ...bool), showPasswordDialog func()) {
 	desk, ok := a.(desktop.App)
 	if !ok {
 		return // System tray not supported on this platform
@@ -1286,6 +1356,9 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 	})
 	restore := fyne.NewMenuItem("Restore Database...", func() {
 		restoreBtn.OnTapped()
+	})
+	databasePassword := fyne.NewMenuItem("Database Password...", func() {
+		showPasswordDialog()
 	})
 	maintenance := fyne.NewMenuItem("Database Maintenance...", func() {
 		showDatabaseMaintenanceDialog(w, getStore())
@@ -1452,7 +1525,7 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 		showPhotoTimeline(w, getStore())
 	})
 
-	batchPhotoImportMenuItem := fyne.NewMenuItem("Batch Import Photos...", func() {
+	batchPhotoImportMenuItem := fyne.NewMenuItem("Batch Import Photos and Videos...", func() {
 		showBatchPhotoImport(w, getStore(), nil)
 	})
 
@@ -1600,7 +1673,7 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 	fileSubMenu := fyne.NewMenu("File",
 		newDB, openDB, recentFiles, clearRecent,
 		fyne.NewMenuItemSeparator(),
-		backup, restore, maintenance,
+		backup, restore, maintenance, databasePassword,
 		fyne.NewMenuItemSeparator(),
 		importGED, mergeGED, importGNO, importGramps,
 		fyne.NewMenuItemSeparator(),
@@ -1736,7 +1809,7 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 
 	// Setup main menu bar (for window menu bar with submenus)
 	fileMenu := fyne.NewMenu("File", newDB, openDB, recentFiles, clearRecent, fyne.NewMenuItemSeparator(),
-		backup, restore, maintenance, fyne.NewMenuItemSeparator(),
+		backup, restore, maintenance, databasePassword, fyne.NewMenuItemSeparator(),
 		importGED, mergeGED, importGNO, importGramps, exportGED, fyne.NewMenuItemSeparator(),
 		show, hideAll, fyne.NewMenuItemSeparator(), quit)
 	mediaMenu := fyne.NewMenu("Media", mediaLibraryMenuItem, addMediaMenuItem, batchPhotoImportMenuItem, photoTimelineMenuItem, fyne.NewMenuItemSeparator(), sourcesLibraryMenuItem, researchLogMenuItem)
@@ -1958,7 +2031,7 @@ func showMediaPopupMenu(w fyne.Window, s *store.Store, currentPersonID int64) {
 		fyne.NewMenuItem("Media Library", func() {
 			showMediaLibrary(w, s)
 		}),
-		fyne.NewMenuItem("Batch Import Photos", func() {
+		fyne.NewMenuItem("Batch Import Photos and Videos", func() {
 			showBatchPhotoImport(w, s, nil)
 		}),
 		fyne.NewMenuItem("Photo Timeline", func() {
@@ -1991,7 +2064,7 @@ func showMediaPopupMenu(w fyne.Window, s *store.Store, currentPersonID int64) {
 }
 
 // showFilePopupMenu shows a popup menu with file operations
-func showFilePopupMenu(w fyne.Window, cfg *config.Config, dbPath string, getStore func() *store.Store, reloadWithDatabase func(string, ...bool), refreshAll func(), newDBBtn, openDBBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn *widget.Button) {
+func showFilePopupMenu(w fyne.Window, cfg *config.Config, dbPath string, getStore func() *store.Store, reloadWithDatabase func(string, ...bool), refreshAll func(), showPasswordDialog func(), newDBBtn, openDBBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn *widget.Button) {
 	items := []*fyne.MenuItem{
 		fyne.NewMenuItem("New Database", func() {
 			if newDBBtn != nil {
@@ -2043,6 +2116,9 @@ func showFilePopupMenu(w fyne.Window, cfg *config.Config, dbPath string, getStor
 	items = append(items, fyne.NewMenuItemSeparator())
 	items = append(items, fyne.NewMenuItem("Backup Database", func() {
 		showBackupDialog(w, dbPath, getStore)
+	}))
+	items = append(items, fyne.NewMenuItem("Database Password", func() {
+		showPasswordDialog()
 	}))
 	items = append(items, fyne.NewMenuItem("Database Maintenance", func() {
 		showDatabaseMaintenanceDialog(w, getStore())
@@ -4911,6 +4987,11 @@ func showBackupDialog(w fyne.Window, dbPath string, getStore func() *store.Store
 			var resultMsg string
 			runWithProgress(w, "Backing Up", "Backing up database...\nThis may take a moment if media is included.",
 				func() error {
+					// Fold the write-ahead log into the file first: the backup copies only the
+					// .db file, so recent changes still in the log would otherwise be missing
+					if s != nil {
+						_ = s.Checkpoint()
+					}
 					// Backup database
 					if err := backupDatabase(dbPath, backupPath); err != nil {
 						return fmt.Errorf("Failed to backup database: %w", err)

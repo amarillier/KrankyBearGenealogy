@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"genealogy/store"
@@ -94,21 +95,107 @@ func TestGroupMediaByYear(t *testing.T) {
 	}
 }
 
-func TestFindPhotos(t *testing.T) {
+func TestFindMediaFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"a.jpg", "b.PNG", "sub/c.jpeg", "notes.txt", ".hidden.jpg", ".thumbs/d.jpg", "movie.mp4"} {
+	for _, name := range []string{"a.jpg", "b.PNG", "sub/c.jpeg", "notes.txt", ".hidden.jpg", ".thumbs/d.jpg",
+		"movie.mp4", "clip.M4V", "home.MOV", "old.avi", "old.mkv", "doc.pdf"} {
 		writeFileT(t, filepath.Join(dir, name), []byte("x"))
 	}
-	files, truncated, err := findPhotos(dir, 100)
+	files, truncated, err := findMediaFiles(dir, 100)
 	if err != nil || truncated {
 		t.Fatalf("err=%v truncated=%v", err, truncated)
 	}
-	if len(files) != 3 {
-		t.Errorf("found %v, want a.jpg, b.PNG, sub/c.jpeg", files)
+	var names []string
+	for _, f := range files {
+		rel, _ := filepath.Rel(dir, f)
+		names = append(names, filepath.ToSlash(rel))
 	}
-	files, truncated, _ = findPhotos(dir, 2)
+	want := []string{"a.jpg", "b.PNG", "clip.M4V", "home.MOV", "movie.mp4", "sub/c.jpeg"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("found %v, want %v", names, want)
+	}
+	files, truncated, _ = findMediaFiles(dir, 2)
 	if len(files) != 2 || !truncated {
 		t.Errorf("limit: %d files, truncated=%v", len(files), truncated)
+	}
+}
+
+func TestDescribeBatchCounts(t *testing.T) {
+	cases := []struct {
+		photos, videos int
+		want           string
+	}{
+		{1, 0, "1 photo"}, {12, 0, "12 photos"}, {0, 1, "1 video"}, {0, 3, "3 videos"},
+		{12, 3, "12 photos and 3 videos"}, {1, 1, "1 photo and 1 video"}, {0, 0, "0 photos"},
+	}
+	for _, c := range cases {
+		if got := describeBatchCounts(c.photos, c.videos); got != c.want {
+			t.Errorf("describeBatchCounts(%d, %d) = %q, want %q", c.photos, c.videos, got, c.want)
+		}
+	}
+}
+
+func TestBatchImportOfVideos(t *testing.T) {
+	s := newExportTestStore(t)
+	person := &store.Person{GivenName: "Anna", Surname: "Berg"}
+	if err := s.CreatePerson(person); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	clip := videoFixture(t)
+	writeFileT(t, filepath.Join(dir, "clip.mp4"), clip)
+	writeFileT(t, filepath.Join(dir, "phone.MOV"), clip)
+	writeFileT(t, filepath.Join(dir, "vlc.m4v"), append([]byte{}, clip...))
+	writeFileT(t, filepath.Join(dir, "hevc-like.mp4"), []byte("not a video this app can preview"))
+	writeFileT(t, filepath.Join(dir, "photo.jpg"), testJPEG(t, "2001:02:03 10:00:00"))
+	files, _, _ := findMediaFiles(dir, 100)
+	photos, videos, total := summarizeBatch(files)
+	if photos != 1 || videos != 4 || total <= 0 {
+		t.Errorf("summary = %d photos, %d videos, %d bytes", photos, videos, total)
+	}
+
+	res := importMediaFiles(s, files, false, true, []int64{person.ID}, func(int, string) {})
+	if res.Imported != 5 || res.Photos != 1 || res.Videos != 4 || res.PlainVideos != 1 || res.FailedCount != 0 || res.Dated != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	media, _ := s.GetMediaForPerson(person.ID)
+	if len(media) != 5 {
+		t.Fatalf("person has %d media, want 5", len(media))
+	}
+	placeholder := createPlaceholderThumbnail("video")
+	mime := map[string]string{"clip": "video/mp4", "phone": "video/quicktime", "vlc": "video/x-m4v", "hevc-like": "video/mp4"}
+	for _, m := range media {
+		if m.Title == "photo" {
+			if m.MediaType != "image" || m.DateTaken != "2001-02-03" {
+				t.Errorf("photo: type %q date %q", m.MediaType, m.DateTaken)
+			}
+			continue
+		}
+		if m.MediaType != "video" || m.MimeType != mime[m.Title] || m.DateTaken != "" {
+			t.Errorf("%s: type %q mime %q date %q", m.Title, m.MediaType, m.MimeType, m.DateTaken)
+		}
+		thumb, _ := s.GetMediaThumbnail(m.ID)
+		isPlaceholder := bytes.Equal(thumb, placeholder)
+		if (m.Title == "hevc-like") != isPlaceholder {
+			t.Errorf("%s: placeholder=%v", m.Title, isPlaceholder)
+		}
+	}
+	// the stored video is the file's own bytes
+	for _, m := range media {
+		if m.Title == "clip" {
+			if full, _ := s.GetMediaByID(m.ID); !bytes.Equal(full.FullImage, clip) {
+				t.Error("stored video differs from the file")
+			}
+		}
+	}
+
+	// Again: everything is skipped, and linked mode records the path without copying the video
+	if again := importMediaFiles(s, files, false, true, []int64{person.ID}, func(int, string) {}); again.Imported != 0 || again.Skipped != 5 {
+		t.Errorf("second run = %+v", again)
+	}
+	linked := importMediaFiles(s, files[:1], true, false, []int64{person.ID}, func(int, string) {})
+	if linked.Imported != 1 || linked.Videos+linked.Photos != 1 {
+		t.Errorf("linked import = %+v", linked)
 	}
 }
 
@@ -122,10 +209,10 @@ func TestImportPhotos(t *testing.T) {
 	writeFileT(t, filepath.Join(dir, "dated.jpg"), testJPEG(t, "2001:02:03 10:00:00"))
 	writeFileT(t, filepath.Join(dir, "plain.jpg"), testJPEG(t, ""))
 	writeFileT(t, filepath.Join(dir, "corrupt.jpg"), []byte("not really a jpeg"))
-	files, _, _ := findPhotos(dir, 100)
+	files, _, _ := findMediaFiles(dir, 100)
 
 	var reports int
-	res := importPhotos(s, files, false, true, []int64{person.ID}, func(int, string) { reports++ })
+	res := importMediaFiles(s, files, false, true, []int64{person.ID}, func(int, string) { reports++ })
 	if res.Imported != 2 || res.Dated != 1 || res.FailedCount != 1 || res.Skipped != 0 {
 		t.Fatalf("result = %+v", res)
 	}
@@ -151,12 +238,12 @@ func TestImportPhotos(t *testing.T) {
 	}
 
 	// Importing the same folder again skips what is already there
-	res = importPhotos(s, files, false, true, []int64{person.ID}, func(int, string) {})
+	res = importMediaFiles(s, files, false, true, []int64{person.ID}, func(int, string) {})
 	if res.Imported != 0 || res.Skipped != 2 {
 		t.Errorf("second run = %+v", res)
 	}
 	// ...unless skipping is turned off
-	res = importPhotos(s, files, false, false, []int64{person.ID}, func(int, string) {})
+	res = importMediaFiles(s, files, false, false, []int64{person.ID}, func(int, string) {})
 	if res.Imported != 2 {
 		t.Errorf("without dedupe = %+v", res)
 	}
@@ -170,7 +257,7 @@ func TestImportPhotosExternal(t *testing.T) {
 	path := filepath.Join(dir, "ext.jpg")
 	writeFileT(t, path, testJPEG(t, "1999:12:31 23:59:59"))
 
-	res := importPhotos(s, []string{path}, true, true, []int64{person.ID}, func(int, string) {})
+	res := importMediaFiles(s, []string{path}, true, true, []int64{person.ID}, func(int, string) {})
 	if res.Imported != 1 || res.Dated != 1 {
 		t.Fatalf("result = %+v", res)
 	}

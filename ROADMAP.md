@@ -1180,18 +1180,42 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 
 ---
 
+### 🚧 In progress: v1.9.0 - Write Dates into Photos
+
+**EXIF date writing** (✓ implemented, awaiting release)
+- ✅ Edit Media can write Date Taken into a JPEG's EXIF data (`internal/exifdate.SetDate`): in place when the photo already has a date (time of day kept), or by inserting a minimal EXIF block for scans with none
+- ✅ Database-stored photos are updated directly; linked files are never modified - a "-dated" copy is saved beside the original and the record can optionally be relinked to it
+- ✅ Image data is byte-for-byte unchanged; output is read back and cross-checked against Apple ImageIO
+- ✅ **Save to File**: any stored (or linked) media can be saved back to disk from the Media Library and both viewers; saving a JPEG reports the EXIF date read back from the saved bytes, and the viewers show the photo's EXIF date next to the record's Date Taken
+- ⏳ JPEGs that have EXIF but no date-taken tag are declined (adding one means rewriting camera data structures); PNG/WebP/HEIC are not supported
+- ✅ **Batch import takes videos** (MP4/M4V/MOV) as well as photos, with total-size info and a large-database warning; **clicking a name ticks its checkbox** in the Photo Timeline and the people lists (`tapLabel`)
+- ✅ **Video thumbnails**: a real frame (about 1s in, rotated upright) for H.264 MP4/MOV videos, pure Go, no ffmpeg (`internal/videothumb`, using MIT-licensed `Eyevinn/hi264` + `Eyevinn/mp4ff`); made on add, plus a "Video Thumbnails..." backfill for existing videos. HEVC and fragmented MP4 keep the placeholder. `.m4v` is now an accepted video type, and every display-matrix orientation (rotations, flips, transpose) is handled
+- ✅ **Bulk Set / Write Dates**: tick photos in the Photo Timeline, then set one date on all of them and/or write their dates into EXIF; live preview, safety backup, linked originals never modified (dated copies, optional relink), per-item failure isolation
+
+**Password-Protected Databases** (⚠️ EXPERIMENTAL, implemented, awaiting manual testing)
+- ✅ Optional encryption via SQLCipher (`github.com/sjzar/go-sqlcipher` v0.0.5, pinned); plain databases keep the existing engine unchanged, so only protected ones use SQLCipher
+- ✅ Set / change / remove password (File > Database Password...): converts to a new verified file and keeps the original beside it
+- ✅ Password asked once per open/switch and at start-up when the last database is protected; min 4 characters with a strength hint toward 8+
+- ✅ Private, cleaned-up temp folder for media opened from the database; lock marker in the title; backups checkpoint the WAL first
+- ✅ Store tests run on both engines; real-data checks on copies of the test databases
+- ⏳ Needs `-tags sqlite_fts5` on every build (build scripts updated); Windows and Linux builds are untested
+- ⏳ "New Database..." and imports into a new database always create plain databases (set a password afterwards)
+- ⏳ Driver is a young third-party fork whose README says "not rigorously tested": hence the in-app experimental warning
+
+---
+
 ### 📋 Remaining Work (Consolidated)
 
 **Legend:** ✅ done · ⏳ planned or deferred · 🚫 won't do
 
 **Next up (planned, in priority order)**
-1. ⏳ **Password Protection** (Phase 7): optional database encryption (opt-in; unencrypted remains the default)
+1. 🚧 **Password Protection** (Phase 7): implemented as EXPERIMENTAL in v1.9.0, awaiting testing
    - Likely SQLCipher; CGO is not a blocker because release builds are compiled natively on Windows/Linux/macOS
    - Needs: encrypted open/create, change/remove password, interaction with backup/restore and database switching
 2. ⏳ **Advanced Map Features** (Phase 7): heat map overlay and animated paths (Street View link done in v1.8.0)
    - Timeline slider, measure tool and PNG/PDF export are done
    - **Estimated Effort:** 10-15 hours
-3. ⏳ **Video thumbnails** from the first frame (only worthwhile if it stays a single binary: pure-Go H.264 decoding or an embedded WASM ffmpeg; a separate ffmpeg binary is ruled out)
+3. ⏳ **HEVC/H.265 video thumbnails** (iPhone "High Efficiency" mode). H.264 thumbnails are done; HEVC would need a pure-Go HEVC decoder (e.g. `gen2brain/h265`) - only if it proves worthwhile
 
 **Deferred (revisit only if needed)**
 - ⏳ Lazy Loading for large datasets: profiling in v1.7.0 showed the bottleneck was per-row queries, not the data load; revisit well past 10,000 people

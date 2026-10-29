@@ -1,7 +1,7 @@
 identity:
     name: KrankyBearGenealogy
     id: com.github.amarillier.KrankyBearGenealogy
-    version: "1.8.0"
+    version: "1.9.0"
     publisher: 'Allan Marillier, 2026-'
     vendor: Allan Marillier
     url: 'https://github.com/amarillier/KrankyBearGenealogy'

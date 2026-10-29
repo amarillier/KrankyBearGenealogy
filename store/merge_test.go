@@ -1,25 +1,8 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 )
-
-func newMergeTestStore(t *testing.T) *Store {
-	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	if err := s.InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MigrateSchema(); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
 
 func mustPerson(t *testing.T, s *Store, given, surname string) *Person {
 	t.Helper()
@@ -39,8 +22,9 @@ func count(t *testing.T, s *Store, query string, args ...interface{}) int {
 	return n
 }
 
-func TestMergePersonRecords(t *testing.T) {
-	s := newMergeTestStore(t)
+func TestMergePersonRecords(t *testing.T) { eachEngine(t, testMergePersonRecords) }
+
+func testMergePersonRecords(t *testing.T, s *Store) {
 	keep := mustPerson(t, s, "John", "Smith")
 	dup := mustPerson(t, s, "Jon", "Smyth")
 	dad := mustPerson(t, s, "Bill", "Smith")
@@ -120,8 +104,9 @@ func TestMergePersonRecords(t *testing.T) {
 	}
 }
 
-func TestMergePersonRecordsErrors(t *testing.T) {
-	s := newMergeTestStore(t)
+func TestMergePersonRecordsErrors(t *testing.T) { eachEngine(t, testMergePersonRecordsErrors) }
+
+func testMergePersonRecordsErrors(t *testing.T, s *Store) {
 	a := mustPerson(t, s, "A", "A")
 	if err := s.MergePersonRecords(a.ID, a.ID, *a); err == nil {
 		t.Error("merging a person into themselves should fail")

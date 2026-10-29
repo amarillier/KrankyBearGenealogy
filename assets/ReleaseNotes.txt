@@ -4,6 +4,129 @@ KrankyBear Genealogy - Release Notes
 - Gramps load time - around 8 seconds to load, then open recent, about 12-15 seconds before ready
 - PAF load time about 2 seconds until fully ready to use with most recent database open
 
+Version 1.9.0 - November 02, 2026
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Write Dates into Photos (EXIF) + Save Media to Disk + Password-Protected Databases (Experimental)
+
+Major Features:
+• Write the Date Taken into a photo's own EXIF data - no external tool needed
+• Save to File - Get Any Stored Photo, Video or Document Back Out of the Database
+• Viewers Show the EXIF Date Stored in the Photo Itself
+• Password-Protected Databases - Optional Encryption (EXPERIMENTAL)
+• Bulk Set / Write Dates - Date a Whole Batch of Photos in One Step
+• Video Thumbnails - A Real Picture from Each Video, No Extra Software Needed
+• Batch Import Now Takes Videos Too (MP4, M4V, MOV)
+• Click a Name to Tick Its Box - Easier Selecting in Lists
+
+📝 Write Dates into Photos:
+  • In Edit Media, JPEG photos have a new option to write the Date Taken into the
+    photo's EXIF data, so the date travels with the file to other programs
+  • Photos stored in the database: the date is written straight into the stored
+    photo; nothing on disk is involved
+  • Photos linked to a file: your original is NEVER changed. A new copy is saved
+    next to it as "name-dated.jpg" (or -dated-2, -dated-3 so nothing is ever
+    overwritten), and you can then choose to link the photo to the new copy
+  • Works for scans with no EXIF at all, for photos that already have a date
+    (the time of day is kept), and for camera photos whose clock was never set
+    (the "0000:00:00" placeholder is replaced)
+  • Only the image's metadata changes - the picture itself is byte-for-byte
+    identical, and the result is read back and verified before it is used
+  • EXIF can only hold a complete date, so partial dates such as "1925" or
+    "abt 1950" are saved to the record but not written into the photo
+  • JPEG only for now. A photo that already has EXIF data but no date-taken field
+    is left alone with an explanation, because adding one could damage the
+    camera's data
+
+📁 Batch Import: Photos and Videos:
+  • "Batch Import Photos and Videos..." imports MP4, M4V and MOV videos along with
+    photos from a folder (and its sub-folders) in one step, linked to the people
+    you select. Videos get a real thumbnail where their format allows it
+  • The dialog shows how many photos and videos it found and their total size, and
+    warns if storing them in the database would make it very large (over 1 GB) -
+    "Link to External Files" is usually better for that much video
+  • Videos are not given a date automatically; use Set / Write Dates in the Photo
+    Timeline afterwards if you want one
+  • A video in a format that cannot be previewed still imports, with a placeholder
+
+☑ Click a Name to Tick Its Box:
+  • In the Photo Timeline, clicking a name selects it - and clicking the picture
+    still opens it. A hint line at the top says so
+  • In the people lists (Add Media, Batch Import, Manage Links) the whole row,
+    not just the little box, now ticks and unticks, with a hand cursor over it
+
+🎞 Video Thumbnails (and .m4v videos):
+  • .m4v videos (the Apple/iTunes/VLC flavour of MP4) can now be added: they show in
+    the file picker and are filed as videos. Before, they could not be selected
+  • Videos now show a real picture from the video (a frame about a second in)
+    instead of a plain blue placeholder - in the Media Library, the viewers and
+    the Photo Timeline ("All media")
+  • Works for new videos as you add them. For videos already in your database, use
+    "Video Thumbnails..." in the Photo Timeline window; it only touches videos that
+    still show the placeholder, never changes the videos themselves, and is safe to
+    run again
+  • Portrait phone videos are turned the right way up, including videos converted
+    by other programs such as VLC, which can mark orientation differently
+  • Built in: no ffmpeg or other program to install, and the app stays a single file
+  • Supports H.264 video in MP4, M4V and MOV files, which is what most phones and
+    cameras record. iPhone videos recorded with "High Efficiency" (HEVC/H.265) keep the
+    placeholder for now - they still play normally; set the iPhone to "Most
+    Compatible" for thumbnails
+  • Only the picture's frame is read, so even large videos are quick
+
+📅 Bulk Set / Write Dates:
+  • In the Photo Timeline, tick the photos you want (checkbox under each
+    thumbnail, or "Select All Shown" for the current year or the Undated group),
+    then "Set / Write Dates..."
+  • "Set Date Taken to:" puts one date on every selected item - ideal after a
+    batch import of scans from a known time. It accepts 1955-07-01, "3 Dec 1955",
+    or partial dates such as 1955 and "Jun 1955". By default only items with no
+    date yet are changed
+  • "Keep each item's current date" instead just writes the dates the records
+    already have into the photos' EXIF data
+  • The EXIF option writes complete dates into JPEG photos: stored photos are
+    updated directly; for linked files your originals are never changed - a dated
+    copy is saved beside each one (and the records can optionally be linked to the
+    copies). Partial dates are saved on the records only
+  • A live preview shows exactly what will happen (records, photos, copies, items
+    left alone) before you confirm, an automatic safety backup is taken first, and
+    one failing item never stops the others - problems are listed at the end
+
+🔒 Password-Protected Databases (EXPERIMENTAL):
+  • File → Database Password... sets, changes or removes a password on the open
+    database. It is optional: databases without a password work exactly as before
+  • Protected databases are encrypted with SQLCipher (AES-256, with tamper
+    detection) - the standard format, so the file can also be opened with other
+    SQLCipher tools such as DB Browser for SQLite using the same password
+  • Passwords can be as short as 4 characters; a strength hint recommends 8 or more
+    with mixed case, a number and a symbol
+  • The password is asked once each time you open or switch to a protected
+    database, and again at start-up if your last database was protected. Other
+    databases (for example one without a password) do not ask
+  • Safe by design: setting, changing or removing a password makes a NEW file,
+    checks that every table matches, and only then swaps it in. Your previous file
+    is kept beside it with the date in its name until you delete it
+  • Protected databases show a 🔒 in the window title
+  • Photos, videos and documents opened from a protected database are now written
+    to a private temporary folder that is emptied when the app starts and quits
+  • IMPORTANT: this is a new feature - keep backup copies of your data somewhere
+    safe. A lost password CANNOT be recovered by anyone
+  • Backups of a protected database stay encrypted. Backing up now also folds
+    recent changes into the file first, so they are never missing from the zip
+  • Building from source: add -tags sqlite_fts5 to go build, go vet and go test
+    (the build scripts do); without it protected databases refuse to open rather
+    than lose full-text search
+
+💾 Save to File:
+  • "Save to File..." in the Media Library (Save...), and in both media viewers,
+    saves any stored photo, video or document back to a file on disk - handy
+    if you have lost the original, or want to check what is in the database
+  • Linked files can be saved as a copy too
+  • The suggested name is the title plus the right extension (.jpg, .pdf...)
+  • After saving a JPEG it reports the EXIF date taken found in the saved file,
+    so you can see that a date written into a photo really is there
+  • The media viewers now show "EXIF date" beside the record's Date Taken for
+    JPEG photos, so the two can be compared at a glance
+
 Version 1.8.0 - October 28, 2026
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 GEDCOM Merge + Smarter Duplicate Detection + Safer Duplicate Merging

@@ -83,31 +83,39 @@ func main() {
 		fmt.Printf("Opening default database: %s\n", dbPath)
 	}
 
-	s, err := store.Open(dbPath)
-	if err != nil {
-		log.Fatalf("open db: %v", err)
-	}
-	defer s.Close()
+	// A password-protected database stays closed (s is nil) until the unlock window,
+	// started by ui.RunApp, has the password
+	var s *store.Store
+	if protected, _ := store.IsEncrypted(dbPath); protected {
+		fmt.Printf("%s is password protected\n", dbPath)
+	} else {
+		var err error
+		s, err = store.Open(dbPath)
+		if err != nil {
+			log.Fatalf("open db: %v", err)
+		}
+		defer s.Close()
 
-	if err := s.InitSchema(); err != nil {
-		log.Fatalf("init schema: %v", err)
-	}
+		if err := s.InitSchema(); err != nil {
+			log.Fatalf("init schema: %v", err)
+		}
 
-	// Apply any pending migrations
-	if err := s.MigrateSchema(); err != nil {
-		log.Fatalf("migrate schema: %v", err)
-	}
+		// Apply any pending migrations
+		if err := s.MigrateSchema(); err != nil {
+			log.Fatalf("migrate schema: %v", err)
+		}
 
-	if n, err := s.CountPeople(); err == nil && n == 0 {
-		// seed minimal sample data
-		_ = s.CreatePerson(&store.Person{GivenName: "John", Surname: "Doe", Gender: "M"})
-		_ = s.CreatePerson(&store.Person{GivenName: "Jane", Surname: "Doe", Gender: "F"})
-		fmt.Println("Seeded sample people")
-	}
+		if n, err := s.CountPeople(); err == nil && n == 0 {
+			// seed minimal sample data
+			_ = s.CreatePerson(&store.Person{GivenName: "John", Surname: "Doe", Gender: "M"})
+			_ = s.CreatePerson(&store.Person{GivenName: "Jane", Surname: "Doe", Gender: "F"})
+			fmt.Println("Seeded sample people")
+		}
 
-	// Save this database as the last used
-	cfg.AddRecentDatabase(dbPath)
-	_ = cfg.Save()
+		// Save this database as the last used
+		cfg.AddRecentDatabase(dbPath)
+		_ = cfg.Save()
+	}
 
 	// Check for updates at startup (quiet, throttled once/day; dialog only if an update exists)
 	checkForUpdatesAuto(a)

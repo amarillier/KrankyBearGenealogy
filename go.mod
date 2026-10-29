@@ -5,11 +5,14 @@ go 1.27.2
 require (
 	fyne.io/fyne/v2 v2.8.1
 	fyne.io/systray v1.12.3-0.20260810170012-af4e8e793ec4
+	github.com/Eyevinn/hi264 v0.12.1
+	github.com/Eyevinn/mp4ff v0.61.0
 	github.com/amarillier/go-update-checker v0.0.5
 	github.com/disintegration/imaging v1.6.2
 	github.com/go-gl/glfw/v3.4/glfw v0.1.0-pre.1.0.20260707082822-2a407d02d01a
 	github.com/hashicorp/go-version v1.3.0
 	github.com/jung-kurt/gofpdf v1.16.2
+	github.com/sjzar/go-sqlcipher v0.0.5
 	golang.org/x/image v0.47.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.43.0

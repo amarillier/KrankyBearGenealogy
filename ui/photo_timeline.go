@@ -104,9 +104,13 @@ func showPhotoTimeline(parent fyne.Window, s *store.Store) {
 	var groups []mediaYearGroup
 	var current []store.Media
 	thumbCache := map[int64]image.Image{}
+	selected := map[int64]bool{} // items ticked for a bulk date change
+	selectionLabel := widget.NewLabel("")
+	var updateSelection func()
 
 	header := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	summary := widget.NewLabel("")
+	hint := widget.NewLabelWithStyle("Click a picture to view it. Click a name or its box to select it.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 
 	grid := widget.NewGridWrap(
 		func() int { return len(current) },
@@ -114,10 +118,9 @@ func showPhotoTimeline(parent fyne.Window, s *store.Store) {
 			img := canvas.NewImageFromResource(nil)
 			img.FillMode = canvas.ImageFillContain
 			img.SetMinSize(fyne.NewSize(130, 130))
-			label := widget.NewLabel("date")
-			label.Alignment = fyne.TextAlignCenter
+			label := newTapLabel("date")
 			label.Truncation = fyne.TextTruncateEllipsis
-			return container.NewVBox(img, label)
+			return container.NewVBox(img, container.NewBorder(nil, nil, widget.NewCheck("", nil), nil, label))
 		},
 		func(id widget.GridWrapItemID, item fyne.CanvasObject) {
 			if id >= len(current) {
@@ -126,13 +129,34 @@ func showPhotoTimeline(parent fyne.Window, s *store.Store) {
 			m := current[id]
 			box := item.(*fyne.Container)
 			img := box.Objects[0].(*canvas.Image)
-			label := box.Objects[1].(*widget.Label)
+			var label *tapLabel
+			var check *widget.Check
+			for _, o := range box.Objects[1].(*fyne.Container).Objects {
+				switch w := o.(type) {
+				case *tapLabel:
+					label = w
+				case *widget.Check:
+					check = w
+				}
+			}
 
 			text := m.Title
 			if m.DateTaken != "" {
 				text = m.DateTaken + "  " + m.Title
 			}
 			label.SetText(text)
+			check.OnChanged = nil // setting the state below must not count as a click
+			check.SetChecked(selected[m.ID])
+			check.OnChanged = func(on bool) {
+				if on {
+					selected[m.ID] = true
+				} else {
+					delete(selected, m.ID)
+				}
+				updateSelection()
+			}
+			// the picture opens the viewer; the name or the box selects
+			label.onTap = func() { check.SetChecked(!check.Checked) }
 
 			decoded, ok := thumbCache[m.ID]
 			if !ok {
@@ -231,10 +255,53 @@ func showPhotoTimeline(parent fyne.Window, s *store.Store) {
 	importBtn := widget.NewButton("Batch Import...", func() {
 		showBatchPhotoImport(win, s, reload)
 	})
+	videoBtn := widget.NewButton("Video Thumbnails...", func() {
+		confirmVideoThumbnails(win, s, func() {
+			thumbCache = map[int64]image.Image{} // the placeholders are cached; show the new pictures
+			reload()
+		})
+	})
+
+	dateBtn := widget.NewButton("Set / Write Dates...", func() {
+		ids := make([]int64, 0, len(selected))
+		for id := range selected {
+			ids = append(ids, id)
+		}
+		showBulkDateDialog(win, s, ids, func() {
+			selected = map[int64]bool{}
+			updateSelection()
+			reload()
+		})
+	})
+	selectShownBtn := widget.NewButton("Select All Shown", func() {
+		for _, m := range current {
+			selected[m.ID] = true
+		}
+		grid.Refresh()
+		updateSelection()
+	})
+	selectNoneBtn := widget.NewButton("Select None", func() {
+		selected = map[int64]bool{}
+		grid.Refresh()
+		updateSelection()
+	})
+	updateSelection = func() {
+		selectionLabel.SetText(fmt.Sprintf("%d selected", len(selected)))
+		if len(selected) == 0 {
+			dateBtn.Disable()
+			selectNoneBtn.Disable()
+		} else {
+			dateBtn.Enable()
+			selectNoneBtn.Enable()
+		}
+	}
+	updateSelection()
 
 	top := container.NewVBox(
-		container.NewHBox(widget.NewLabel("Person:"), personSelect, widget.NewLabel("Show:"), typeSelect, fillBtn, importBtn),
+		container.NewHBox(widget.NewLabel("Person:"), personSelect, widget.NewLabel("Show:"), typeSelect, fillBtn, videoBtn, importBtn),
+		container.NewHBox(selectionLabel, selectShownBtn, selectNoneBtn, dateBtn),
 		summary,
+		hint,
 		widget.NewSeparator(),
 	)
 	right := container.NewBorder(header, nil, nil, nil, grid)
@@ -323,22 +390,17 @@ func buildPeoplePicker(s *store.Store) (fyne.CanvasObject, func() []int64, error
 	filter.SetPlaceHolder("Filter by name...")
 	list := widget.NewList(
 		func() int { return len(filtered) },
-		func() fyne.CanvasObject { return container.NewHBox(widget.NewCheck("", nil), widget.NewLabel("Name")) },
+		func() fyne.CanvasObject { return newCheckRow() },
 		func(id widget.ListItemID, o fyne.CanvasObject) {
 			if id >= len(filtered) {
 				return
 			}
 			p := filtered[id]
-			box := o.(*fyne.Container)
-			check := box.Objects[0].(*widget.Check)
 			name := formatPersonName(p)
 			if p.BirthDate != "" {
 				name += fmt.Sprintf(" (b. %s)", p.BirthDate)
 			}
-			box.Objects[1].(*widget.Label).SetText(name)
-			check.OnChanged = nil
-			check.SetChecked(selected[p.ID])
-			check.OnChanged = func(on bool) { selected[p.ID] = on }
+			bindCheckRow(o, name, selected[p.ID], func(on bool) { selected[p.ID] = on })
 		})
 	filter.OnChanged = func(text string) {
 		text = strings.ToLower(strings.TrimSpace(text))
@@ -364,9 +426,15 @@ func buildPeoplePicker(s *store.Store) (fyne.CanvasObject, func() []int64, error
 	return container.NewBorder(filter, nil, nil, nil, scroll), chosen, nil
 }
 
-// findPhotos returns the image files under dir (skipping hidden files and
-// folders), up to limit, and whether the limit cut the list short.
-func findPhotos(dir string, limit int) (files []string, truncated bool, err error) {
+// isBatchMediaExt reports whether a file extension is something the batch import
+// takes: a photo (JPEG, PNG, GIF, WebP) or a video (MP4, M4V, MOV).
+func isBatchMediaExt(ext string) bool {
+	return photoImageExts[strings.ToLower(ext)] || isVideoExt(ext)
+}
+
+// findMediaFiles returns the photo and video files under dir (skipping hidden
+// files and folders), up to limit, and whether the limit cut the list short.
+func findMediaFiles(dir string, limit int) (files []string, truncated bool, err error) {
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil // unreadable entries are skipped, not fatal
@@ -377,7 +445,7 @@ func findPhotos(dir string, limit int) (files []string, truncated bool, err erro
 			}
 			return nil
 		}
-		if d.IsDir() || !photoImageExts[strings.ToLower(filepath.Ext(d.Name()))] {
+		if d.IsDir() || !isBatchMediaExt(filepath.Ext(d.Name())) {
 			return nil
 		}
 		if len(files) >= limit {
@@ -393,8 +461,8 @@ func findPhotos(dir string, limit int) (files []string, truncated bool, err erro
 
 const batchImportLimit = 5000
 
-// showBatchPhotoImport imports every photo in a folder, reading each photo's
-// date taken from its EXIF data, and links them all to the chosen people.
+// showBatchPhotoImport imports every photo and video in a folder, reading each
+// photo's date taken from its EXIF data, and links them all to the chosen people.
 func showBatchPhotoImport(w fyne.Window, s *store.Store, onDone func()) {
 	dialog.NewFolderOpen(func(dir fyne.ListableURI, err error) {
 		if err != nil || dir == nil {
@@ -402,9 +470,9 @@ func showBatchPhotoImport(w fyne.Window, s *store.Store, onDone func()) {
 		}
 		var files []string
 		var truncated bool
-		runWithProgress(w, "Batch Import Photos", "Looking for photos...", func() error {
+		runWithProgress(w, "Batch Import", "Looking for photos and videos...", func() error {
 			var err error
-			files, truncated, err = findPhotos(dir.Path(), batchImportLimit)
+			files, truncated, err = findMediaFiles(dir.Path(), batchImportLimit)
 			return err
 		}, func(err error) {
 			if err != nil {
@@ -412,7 +480,7 @@ func showBatchPhotoImport(w fyne.Window, s *store.Store, onDone func()) {
 				return
 			}
 			if len(files) == 0 {
-				dialog.ShowInformation("Batch Import Photos", "No photos (JPEG, PNG, GIF or WebP) were found in that folder.", w)
+				dialog.ShowInformation("Batch Import", "No photos (JPEG, PNG, GIF, WebP) or videos (MP4, M4V, MOV) were found in that folder.", w)
 				return
 			}
 			confirmBatchPhotoImport(w, s, dir.Path(), files, truncated, onDone)
@@ -429,53 +497,114 @@ func confirmBatchPhotoImport(w fyne.Window, s *store.Store, dir string, files []
 	storageOptions := []string{"Store in Database (recommended)", "Link to External Files"}
 	storage := widget.NewRadioGroup(storageOptions, nil)
 	storage.SetSelected(storageOptions[0])
-	skipDupes := widget.NewCheck("Skip photos already in the library (same name and size)", nil)
+	skipDupes := widget.NewCheck("Skip items already in the library (same name and size)", nil)
 	skipDupes.SetChecked(true)
 
-	intro := fmt.Sprintf("Found %d photo(s) in %s.", len(files), dir)
+	photos, videos, totalBytes := summarizeBatch(files)
+	intro := fmt.Sprintf("Found %s in %s (%s in all).", describeBatchCounts(photos, videos), dir, formatFileSize(totalBytes))
 	if truncated {
 		intro += fmt.Sprintf("\nOnly the first %d are included; import the rest in another pass.", batchImportLimit)
 	}
 	introLabel := widget.NewLabel(intro)
 	introLabel.Wrapping = fyne.TextWrapWord
-	note := widget.NewLabel("Each photo's Date Taken is read from the photo itself when available. All photos will be linked to the people you select.")
+	noteText := "Each photo's Date Taken is read from the photo itself when available. Everything will be linked to the people you select."
+	if videos > 0 {
+		noteText += " Videos are not given a date automatically; use Set / Write Dates in the Photo Timeline afterwards."
+	}
+	note := widget.NewLabel(noteText)
 	note.Wrapping = fyne.TextWrapWord
+	bigWarning := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	bigWarning.Wrapping = fyne.TextWrapWord
+	updateWarning := func() {
+		if storage.Selected != storageOptions[1] && totalBytes > batchLargeStorageBytes {
+			bigWarning.SetText(fmt.Sprintf("⚠ %s will make your database that much bigger. For this much, \"Link to External Files\" is usually better.", formatFileSize(totalBytes)))
+		} else {
+			bigWarning.SetText("")
+		}
+	}
+	storage.OnChanged = func(string) { updateWarning() }
+	updateWarning()
 
-	form := container.NewVBox(introLabel, note, widget.NewSeparator(), storage, skipDupes,
-		widget.NewSeparator(), widget.NewLabelWithStyle("Link all photos to:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), picker)
+	form := container.NewVBox(introLabel, note, widget.NewSeparator(), storage, bigWarning, skipDupes,
+		widget.NewSeparator(), widget.NewLabelWithStyle("Link everything to:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), picker)
 
-	dialog.ShowCustomConfirm("Batch Import Photos", "Import", "Cancel", form, func(ok bool) {
+	dialog.ShowCustomConfirm("Batch Import Photos and Videos", "Import", "Cancel", form, func(ok bool) {
 		if !ok {
 			return
 		}
 		people := chosen()
 		if len(people) == 0 {
-			dialog.ShowInformation("No People Selected", "Please select at least one person to link the photos to.", w)
+			dialog.ShowInformation("No People Selected", "Please select at least one person to link the items to.", w)
 			return
 		}
 		runBatchPhotoImport(w, s, files, storage.Selected == storageOptions[1], skipDupes.Checked, people, onDone)
 	}, w)
 }
 
+// batchLargeStorageBytes is the size above which storing a batch inside the
+// database gets a warning.
+const batchLargeStorageBytes = 1 << 30
+
+// summarizeBatch counts the photos and videos in files and their total size.
+func summarizeBatch(files []string) (photos, videos int, totalBytes int64) {
+	for _, f := range files {
+		if isVideoExt(filepath.Ext(f)) {
+			videos++
+		} else {
+			photos++
+		}
+		if info, err := os.Stat(f); err == nil {
+			totalBytes += info.Size()
+		}
+	}
+	return photos, videos, totalBytes
+}
+
+// describeBatchCounts reads like "12 photos and 3 videos".
+func describeBatchCounts(photos, videos int) string {
+	plural := func(n int, one, many string) string {
+		if n == 1 {
+			return fmt.Sprintf("%d %s", n, one)
+		}
+		return fmt.Sprintf("%d %s", n, many)
+	}
+	switch {
+	case videos == 0:
+		return plural(photos, "photo", "photos")
+	case photos == 0:
+		return plural(videos, "video", "videos")
+	}
+	return plural(photos, "photo", "photos") + " and " + plural(videos, "video", "videos")
+}
+
 // batchImportResult summarises a batch import.
 type batchImportResult struct {
 	Imported, Skipped, Dated int
+	Photos, Videos           int
+	PlainVideos              int      // videos that could not be given a picture (format not supported)
 	Failed                   []string // "file: reason" for the first few failures
 	FailedCount              int
 }
 
 func runBatchPhotoImport(w fyne.Window, s *store.Store, files []string, external, skipDupes bool, people []int64, onDone func()) {
 	var res batchImportResult
-	runWithProgressBar(w, "Importing Photos", len(files), func(report func(int, string)) error {
-		res = importPhotos(s, files, external, skipDupes, people, report)
+	runWithProgressBar(w, "Importing", len(files), func(report func(int, string)) error {
+		res = importMediaFiles(s, files, external, skipDupes, people, report)
 		return nil
 	}, func(error) {
-		msg := fmt.Sprintf("Imported %d photo(s); %d had a date taken read from the photo.", res.Imported, res.Dated)
+		msg := fmt.Sprintf("Imported %s", describeBatchCounts(res.Photos, res.Videos))
+		if res.Photos > 0 {
+			msg += fmt.Sprintf("; %d photo(s) had a date taken read from the photo", res.Dated)
+		}
+		msg += "."
+		if res.PlainVideos > 0 {
+			msg += fmt.Sprintf("\n%d video(s) are in a format that cannot be previewed here (for example HEVC), so they show a placeholder. They still play normally.", res.PlainVideos)
+		}
 		if res.Skipped > 0 {
 			msg += fmt.Sprintf("\nSkipped %d already in the library.", res.Skipped)
 		}
 		if res.FailedCount > 0 {
-			msg += fmt.Sprintf("\n\n%d photo(s) could not be imported:\n%s", res.FailedCount, strings.Join(res.Failed, "\n"))
+			msg += fmt.Sprintf("\n\n%d item(s) could not be imported:\n%s", res.FailedCount, strings.Join(res.Failed, "\n"))
 			if res.FailedCount > len(res.Failed) {
 				msg += "\n..."
 			}
@@ -487,9 +616,9 @@ func runBatchPhotoImport(w fyne.Window, s *store.Store, files []string, external
 	})
 }
 
-// importPhotos stores each file as media linked to people. A file that fails is
-// recorded and skipped; it never stops the rest of the batch.
-func importPhotos(s *store.Store, files []string, external, skipDupes bool, people []int64, report func(int, string)) batchImportResult {
+// importMediaFiles stores each photo or video as media linked to people. A file
+// that fails is recorded and skipped; it never stops the rest of the batch.
+func importMediaFiles(s *store.Store, files []string, external, skipDupes bool, people []int64, report func(int, string)) batchImportResult {
 	var res batchImportResult
 	seenPath := map[string]bool{}
 	seenNameSize := map[string]bool{}
@@ -523,20 +652,29 @@ func importPhotos(s *store.Store, files []string, external, skipDupes bool, peop
 			continue
 		}
 
-		thumb, err := generateThumbnail(file)
-		if err != nil {
+		isVideo := isVideoExt(filepath.Ext(file))
+		var thumb []byte
+		if isVideo {
+			var real bool
+			thumb, real = videoThumbnailFromFile(file)
+			if !real {
+				res.PlainVideos++
+			}
+		} else if thumb, err = generateThumbnail(file); err != nil {
 			fail(file, err)
 			continue
 		}
 		media := &store.Media{
 			Title:     title,
-			MediaType: "image",
+			MediaType: map[bool]string{true: "video", false: "image"}[isVideo],
 			MimeType:  getMimeType(file),
 			Thumbnail: thumb,
 			FileSize:  info.Size(),
 		}
-		if date, ok := exifdate.FromFile(file); ok {
-			media.DateTaken = date
+		if !isVideo {
+			if date, ok := exifdate.FromFile(file); ok {
+				media.DateTaken = date
+			}
 		}
 		if external {
 			media.IsExternal, media.ExternalPath = true, file
@@ -560,8 +698,13 @@ func importPhotos(s *store.Store, files []string, external, skipDupes bool, peop
 		seenPath[file] = external
 		seenNameSize[nameSizeKey(title, media.FileSize)] = true
 		res.Imported++
-		if media.DateTaken != "" {
-			res.Dated++
+		if isVideo {
+			res.Videos++
+		} else {
+			res.Photos++
+			if media.DateTaken != "" {
+				res.Dated++
+			}
 		}
 	}
 	report(len(files), "Done")

@@ -5,10 +5,18 @@ package exifdate
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"time"
+)
+
+// Errors from reading or writing a photo's EXIF data.
+var (
+	// ErrNotJPEG means the data is not a JPEG image.
+	ErrNotJPEG   = errors.New("not a JPEG image")
+	errMalformed = errors.New("damaged JPEG: unreadable segment")
 )
 
 const (
@@ -71,13 +79,27 @@ func DateTaken(data []byte) (string, bool) {
 // exifBlock finds the Exif APP1 segment in JPEG data and returns its TIFF
 // payload (at least a full TIFF header long), or nil.
 func exifBlock(data []byte) []byte {
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+	start, end, _, err := locateExif(data)
+	if err != nil || start < 0 {
 		return nil
 	}
+	return data[start:end]
+}
+
+// locateExif walks the JPEG segments before the image data. It returns the
+// start and end of the Exif TIFF payload within data (start is -1 if there is
+// none) and insertAt, the offset where a new Exif segment belongs: after SOI,
+// and after a JFIF APP0 segment if one comes first. err is set if data is not
+// a JPEG or its segments are malformed before any Exif was found.
+func locateExif(data []byte) (start, end, insertAt int, err error) {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return -1, 0, 0, ErrNotJPEG
+	}
+	insertAt = 2
 	pos := 2
 	for pos+4 <= len(data) {
 		if data[pos] != 0xFF {
-			return nil
+			return -1, 0, insertAt, errMalformed
 		}
 		marker := data[pos+1]
 		if marker == 0xFF { // fill byte
@@ -85,19 +107,22 @@ func exifBlock(data []byte) []byte {
 			continue
 		}
 		if marker == 0xD9 || marker == 0xDA { // end of image / start of scan
-			return nil
+			return -1, 0, insertAt, nil
 		}
 		segLen := int(binary.BigEndian.Uint16(data[pos+2 : pos+4]))
 		if segLen < 2 || pos+2+segLen > len(data) {
-			return nil
+			return -1, 0, insertAt, errMalformed
 		}
 		payload := data[pos+4 : pos+2+segLen]
 		if marker == 0xE1 && len(payload) >= 6+8 && string(payload[:6]) == "Exif\x00\x00" {
-			return payload[6:]
+			return pos + 4 + 6, pos + 2 + segLen, insertAt, nil
+		}
+		if marker == 0xE0 && pos == insertAt { // JFIF directly after SOI
+			insertAt = pos + 2 + segLen
 		}
 		pos += 2 + segLen
 	}
-	return nil
+	return -1, 0, insertAt, nil
 }
 
 type ifd struct {
