@@ -4,6 +4,48 @@ KrankyBear Genealogy - Release Notes
 - Gramps load time - around 8 seconds to load, then open recent, about 12-15 seconds before ready
 - PAF load time about 2 seconds until fully ready to use with most recent database open
 
+Version 1.9.1 - December 10, 2026
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Map Heat Map + Animated Timeline + Password Protection Now Production Ready
+
+Major Features:
+• Heat Map Overlay - See at a Glance Where Your Family's Events Cluster
+• Play the Timeline - Watch Your Family Spread Across the Map Year by Year
+• Migration Paths Now Grow Gradually Instead of Appearing All at Once
+• Password-Protected Databases Are No Longer Experimental
+
+🔥 Heat Map:
+  • Tick "🔥 Heat Map" in the Map View to shade the map by how many events
+    happened in each area: blue and green where there are a few, yellow and
+    red where there are many
+  • It follows your filters (view mode, surname, years, living status, event
+    types) and the Timeline slider, so you can see how the hot spots shift
+  • Included in PNG and PDF map exports
+
+▶ Play Timeline:
+  • Click "▶ Play" beside the Timeline slider to animate the map from the
+    earliest year to the latest: pins appear as events happen, and with the
+    heat map on, the hot spots build up. A run takes about 15 seconds
+  • Click "⏸ Pause", or drag the slider, to stop at any year
+  • Migration paths now follow each person's whole journey - birth,
+    marriages, life events and moves, in date order, to death or current
+    address - with arrows showing the direction of travel
+  • As the timeline moves, every leg extends gradually between the years of
+    the two events it joins, so you can watch a journey unfold step by step
+
+🗺️ Map Fills the Window:
+  • The map now uses all the space the window offers, and redraws to fill it
+    when you resize or maximise (previously it stopped at a fixed size)
+  • Migration paths are clipped to the map instead of running across the window
+  • The Map window can be shrunk to fit a laptop screen (the toolbar rows
+    scroll sideways when narrow) and remembers the size you last used
+
+🔒 Password Protection:
+  • After extended real-world use, password-protected databases are now
+    considered production ready and the "experimental" label has been removed
+  • Please still keep backups: a lost password cannot be recovered by anyone
+
+
 Version 1.9.0 - November 02, 2026
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Write Dates into Photos (EXIF) + Save Media to Disk + Password-Protected Databases (Experimental)

@@ -66,6 +66,12 @@ type MapView struct {
 	timelineMinYear int
 	timelineMaxYear int
 
+	// Heat map overlay and timeline animation ("Play")
+	showHeat      bool
+	playing       bool          // true while the animation goroutine runs
+	stopAnim      chan struct{} // closed to stop the animation
+	settingSlider bool          // true while code (not the user) moves the slider
+
 	// Measure tool (click two points to see the distance between them)
 	measureMode   bool
 	measurePointA *LatLng
@@ -86,6 +92,8 @@ type MapView struct {
 	zoomOutBtn         *widget.Button
 	zoomLabel          *widget.Label
 	statusLabel        *widget.Label
+	viewW, viewH       int         // size of the map area, set by mapAreaLayout (0 until first layout)
+	resizeTimer        *time.Timer // debounces redraws while the window is being resized
 	loadingLabel       *widget.Label
 	markerStatsLabel   *widget.Label
 	viewModeSelect     *widget.Select
@@ -96,6 +104,8 @@ type MapView struct {
 	generationCheck    *widget.Check
 	timelineSlider     *widget.Slider
 	timelineLabel      *widget.Label
+	playBtn            *widget.Button
+	heatCheck          *widget.Check
 	measureBtn         *widget.Button
 	measureStatusLabel *widget.Label
 }
@@ -161,7 +171,6 @@ func (mv *MapView) buildUI() {
 	// Wrap map canvas in a scroll container to enforce bounds/clipping
 	// This prevents map content from rendering outside its area
 	mapScroll := container.NewScroll(mv.mapCanvas)
-	mapScroll.SetMinSize(fyne.NewSize(900, 600))
 	
 	// Main layout - control panel clearly separated from map
 	mv.content = container.NewBorder(
@@ -169,7 +178,7 @@ func (mv *MapView) buildUI() {
 		statusBar,        // Bottom (status)
 		nil,              // Left
 		nil,              // Right
-		mapScroll,        // Center (map in scroll container for clipping)
+		container.New(&mapAreaLayout{mv: mv}, mapScroll), // Center: fills all free window space
 	)
 	
 	// Load initial tiles in background
@@ -439,15 +448,36 @@ func (mv *MapView) buildControlPanel() {
 	mv.timelineSlider.Step = 1
 	mv.timelineSlider.OnChanged = func(v float64) {
 		mv.timelineLabel.SetText(fmt.Sprintf("As of: %d", int(v)))
+		// The user grabbing the slider takes over from a running animation.
+		if mv.playing && !mv.settingSlider {
+			mv.stopAnimation()
+		}
 	}
 	mv.timelineSlider.OnChangeEnded = func(v float64) {
 		mv.timelineYear = int(v)
 		mv.refreshMap()
 	}
 
+	// Play animates the timeline forward year by year: markers appear, paths
+	// grow and (with the heat map on) hot spots build up as the years pass.
+	mv.playBtn = widget.NewButton("▶ Play", func() {
+		if mv.playing {
+			mv.stopAnimation()
+		} else {
+			mv.startAnimation()
+		}
+	})
+	mv.playBtn.Importance = widget.LowImportance
+
+	mv.heatCheck = widget.NewCheck("🔥 Heat Map", func(checked bool) {
+		mv.showHeat = checked
+		mv.refreshMap()
+	})
+	mv.heatCheck.SetChecked(mv.showHeat)
+
 	timelineRow := container.NewBorder(
 		nil, nil,
-		widget.NewLabel("Timeline:"),
+		container.NewHBox(widget.NewLabel("Timeline:"), mv.playBtn, mv.heatCheck),
 		mv.timelineLabel,
 		mv.timelineSlider,
 	)
@@ -474,24 +504,25 @@ func (mv *MapView) buildControlPanel() {
 
 	// Assemble control panel with clear separation and better layout
 	// Row 1: Zoom and marker controls with buttons at the end
+	// Each row scrolls sideways when the window is narrower than its controls,
+	// so the window can be shrunk to fit a laptop display. Export/Help/Close
+	// stay pinned at the right.
 	row1 := container.NewBorder(
 		nil, nil,
-		container.NewHBox(zoomControls, widget.NewSeparator(), filterControls),
+		nil,
 		container.NewHBox(exportBtn, helpBtn, closeBtn),
+		container.NewHScroll(container.NewHBox(zoomControls, widget.NewSeparator(), filterControls)),
 	)
 	
 	// Row 2: View mode selection
-	row2 := container.NewBorder(
-		nil, nil,
-		viewModeRow,
-		nil,
-	)
+	row2 := container.NewHScroll(viewModeRow)
 	
 	// Row 3: Filters
 	row3 := container.NewBorder(
 		nil, nil,
-		filterRow,
+		nil,
 		filterActionRow,
+		container.NewHScroll(filterRow),
 	)
 
 	// Assemble all rows with background color for visibility
@@ -546,7 +577,10 @@ func (mv *MapView) panMap(dx, dy int) {
 	}
 	
 	// Update latitude (clamped to ±85 for Mercator projection)
-	mv.centerLat += float64(dy) * degreesPerTile * panFactor
+	// Up (dy < 0) moves the view north, like dragging a flat map. One tile is
+	// 360/n degrees of longitude but only 360/n * cos(lat) of latitude
+	// (Mercator), so scale the step to keep the pan distance consistent.
+	mv.centerLat -= float64(dy) * degreesPerTile * math.Cos(mv.centerLat*math.Pi/180) * panFactor
 	if mv.centerLat > 85 {
 		mv.centerLat = 85
 	}
@@ -556,6 +590,128 @@ func (mv *MapView) panMap(dx, dy int) {
 	
 	// Refresh map
 	mv.refreshMap()
+}
+
+// startAnimation plays the timeline forward from its current year (or from
+// the start, if it is already at the end) to the latest year, one year per
+// step, redrawing the map each time. The whole run takes roughly 15 seconds
+// however long the family history is.
+func (mv *MapView) startAnimation() {
+	if mv.playing {
+		return
+	}
+	if mv.markers == nil {
+		mv.loadMarkers()
+	}
+	if mv.timelineMaxYear <= mv.timelineMinYear {
+		return // nothing dated to animate
+	}
+
+	year := mv.timelineYear
+	if year >= mv.timelineMaxYear || year < mv.timelineMinYear {
+		year = mv.timelineMinYear
+	}
+	minYear, maxYear := mv.timelineMinYear, mv.timelineMaxYear
+
+	interval := animationInterval(maxYear - minYear)
+	stop := make(chan struct{})
+	mv.stopAnim = stop
+	mv.playing = true
+	mv.playBtn.SetText("⏸ Pause")
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			y := year
+			fyne.Do(func() {
+				mv.timelineYear = y
+				mv.settingSlider = true
+				mv.timelineSlider.SetValue(float64(y))
+				mv.settingSlider = false
+			})
+			mv.loadMapTiles() // redraws on the UI thread; cached tiles make this quick
+
+			if year >= maxYear {
+				break
+			}
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			year++
+		}
+		// Reached the end: only reset the button if we weren't stopped meanwhile.
+		select {
+		case <-stop:
+		default:
+			fyne.Do(func() { mv.stopAnimation() })
+		}
+	}()
+}
+
+// stopAnimation halts a running timeline animation, leaving the map at the
+// year it reached. Safe to call when nothing is playing. UI thread only.
+func (mv *MapView) stopAnimation() {
+	if !mv.playing {
+		return
+	}
+	mv.playing = false
+	if mv.stopAnim != nil {
+		close(mv.stopAnim)
+		mv.stopAnim = nil
+	}
+	if mv.playBtn != nil {
+		mv.playBtn.SetText("▶ Play")
+	}
+}
+
+// animationInterval picks the time between animation steps so a run over the
+// given number of years lasts about 15 seconds, within sensible limits.
+func animationInterval(years int) time.Duration {
+	if years < 1 {
+		years = 1
+	}
+	d := 15 * time.Second / time.Duration(years)
+	if d < 60*time.Millisecond {
+		d = 60 * time.Millisecond
+	}
+	if d > 500*time.Millisecond {
+		d = 500 * time.Millisecond
+	}
+	return d
+}
+
+// mapPixel converts a lat/lng to a pixel position in the same projection used
+// for tiles and markers, given the tile grid's origin tile and screen offset.
+func (mv *MapView) mapPixel(lat, lng float64, minX, minY int, gridStartX, gridStartY float32) (float64, float64) {
+	const tileSize = 256
+	tc := LatLngToTile(lat, lng, mv.zoomLevel)
+	off := latLngToTilePixelOffset(lat, lng, mv.zoomLevel)
+	x := float64(gridStartX) + float64((tc.X-minX)*tileSize) + float64(off.X)
+	y := float64(gridStartY) + float64((tc.Y-minY)*tileSize) + float64(off.Y)
+	return x, y
+}
+
+// heatOverlay builds the heat map image for the given markers, sized and
+// positioned to cover the map canvas. Returns nil when there is nothing to show.
+func (mv *MapView) heatOverlay(markers []*MapMarker, minX, minY int, gridStartX, gridStartY, width, height float32) fyne.CanvasObject {
+	if len(markers) == 0 {
+		return nil
+	}
+	pts := make([]heatPoint, 0, len(markers))
+	for _, m := range markers {
+		x, y := mv.mapPixel(m.Latitude, m.Longitude, minX, minY, gridStartX, gridStartY)
+		pts = append(pts, heatPoint{X: x, Y: y})
+	}
+	w, h := int(width), int(height)
+	img := canvas.NewImageFromImage(renderHeatmap(pts, w, h, heatRadiusFor(w)))
+	img.FillMode = canvas.ImageFillStretch
+	img.ScaleMode = canvas.ImageScaleSmooth
+	img.Resize(fyne.NewSize(width, height))
+	img.Move(fyne.NewPos(0, 0))
+	return img
 }
 
 // refreshMap redraws the map with current settings.
@@ -718,8 +874,9 @@ func (mv *MapView) loadMapTiles() {
 	}
 	
 	// Calculate viewport size (approximation based on window size)
-	viewportWidth := 900
-	viewportHeight := 600
+	viewportWidth, viewportHeight := mv.viewportSize()
+	viewportWidth += 256 // a spare tile's worth, so edges never show a gap
+	viewportHeight += 256
 	
 	// Get visible tiles
 	tiles := GetVisibleTiles(mv.centerLat, mv.centerLon, mv.zoomLevel, viewportWidth, viewportHeight)
@@ -779,7 +936,7 @@ func (mv *MapView) renderTileGridWithMarkers(tiles []MapTile, tileImages map[str
 	if len(tileImages) == 0 {
 		// No tiles loaded
 		bg := canvas.NewRectangle(color.RGBA{R: 200, G: 220, B: 240, A: 255})
-		bg.Resize(fyne.NewSize(800, 600))
+		bg.Resize(fyne.NewSize(float32(mv.viewW), float32(mv.viewH)))
 		mv.mapCanvas.Objects = []fyne.CanvasObject{
 			bg,
 			container.NewCenter(widget.NewLabel("Failed to load map tiles")),
@@ -799,10 +956,11 @@ func (mv *MapView) renderTileGridWithMarkers(tiles []MapTile, tileImages map[str
 	markerRelX := float32((centerTileCoord.X - minX) * tileSize) + centerPixelOffset.X
 	markerRelY := float32((centerTileCoord.Y - minY) * tileSize) + centerPixelOffset.Y
 	
-	// We want the marker centered in 900x600 viewport at (450, 300)
+	// We want the marker centered in the viewport
+	vw, vh := mv.viewportSize()
 	// Position the tile grid so marker ends up there
-	gridStartX := 450 - markerRelX
-	gridStartY := 300 - markerRelY
+	gridStartX := float32(vw)/2 - markerRelX
+	gridStartY := float32(vh)/2 - markerRelY
 
 	// Cache the projection basis so a click (which happens outside this
 	// function, after this render) can be converted back to lat/lng.
@@ -811,9 +969,9 @@ func (mv *MapView) renderTileGridWithMarkers(tiles []MapTile, tileImages map[str
 	mv.lastGridStartX = gridStartX
 	mv.lastGridStartY = gridStartY
 
-	// Canvas is fixed at 900x600 to match window
-	canvasWidth := float32(900)
-	canvasHeight := float32(600)
+	// Canvas fills the map area (follows the window size)
+	canvasWidth := float32(vw)
+	canvasHeight := float32(vh)
 
 	// Create grid container
 	gridObjects := make([]fyne.CanvasObject, 0)
@@ -858,9 +1016,17 @@ func (mv *MapView) renderTileGridWithMarkers(tiles []MapTile, tileImages map[str
 	// Filter markers based on user preferences
 	filteredMarkers := mv.filterMarkers()
 	
+	// Heat map overlay: density of the markers currently shown, over the tiles
+	// but underneath paths and markers.
+	if mv.showHeat {
+		if heat := mv.heatOverlay(filteredMarkers, minX, minY, gridStartX, gridStartY, canvasWidth, canvasHeight); heat != nil {
+			gridObjects = append(gridObjects, heat)
+		}
+	}
+
 	// Draw migration paths if enabled (before markers so paths appear underneath)
 	if mv.showPaths {
-		pathObjects := mv.drawMigrationPaths(filteredMarkers, minX, minY, gridStartX, gridStartY, tileSize)
+		pathObjects := mv.drawMigrationPaths(mv.filterMarkersAt(false), minX, minY, gridStartX, gridStartY, tileSize)
 		gridObjects = append(gridObjects, pathObjects...)
 	}
 	
@@ -1078,6 +1244,13 @@ func (mv *MapView) updateMarkerStats() {
 
 // filterMarkers filters markers based on user preferences.
 func (mv *MapView) filterMarkers() []*MapMarker {
+	return mv.filterMarkersAt(true)
+}
+
+// filterMarkersAt is filterMarkers with the timeline slider optionally
+// ignored. Migration paths use the untimed list so they can grow gradually
+// between their start and end years while the timeline plays.
+func (mv *MapView) filterMarkersAt(applyTimeline bool) []*MapMarker {
 	filtered := []*MapMarker{}
 	
 	for _, marker := range mv.markers {
@@ -1098,7 +1271,7 @@ func (mv *MapView) filterMarkers() []*MapMarker {
 		// Timeline slider: only show events on or before the selected year.
 		// Markers with an unparseable date are always shown (tolerant, same
 		// as the date-range filter in loadMarkers).
-		if include && mv.timelineYear > 0 {
+		if include && applyTimeline && mv.timelineYear > 0 {
 			year := extractYearFromDate(marker.EventDate)
 			if year > 100 && year > mv.timelineYear {
 				include = false
@@ -1245,7 +1418,9 @@ func (mv *MapView) showHelp() {
   • 🟢 Green: Birth locations / current address (living)
   • ⚫ Gray: Death locations
   • 💒 Pink: Marriage locations
-  • 🔀 Migration Paths: Line from birth to death/current address
+  • 🔀 Migration Paths: each person's journey - birth, marriages, life
+    events and moves in date order, to death or current address,
+    with arrows showing the direction of travel
 
 🔍 Filters:
   • Toggle checkboxes to show/hide event types
@@ -1261,6 +1436,19 @@ func (mv *MapView) showHelp() {
     You'll see his birth in Riga, Latvia; his 1875 marriage in
     Boston; his move to and death in New York; then his
     descendants' migration line stretch west to Dallas and Austin.
+
+▶ Play (animation):
+  • Click "▶ Play" next to the timeline to watch the family's story
+    unfold year by year: pins appear, each journey grows leg by
+    leg across the map and (with the heat map on) hot spots build up
+  • Click "⏸ Pause" or drag the slider to take over at any point;
+    the whole run takes about 15 seconds
+
+🔥 Heat Map:
+  • Tick "🔥 Heat Map" to shade the map by how many events happened
+    in each area: blue/green for a few, yellow/red for many
+  • Follows your filters and the timeline, so it animates with Play
+    and is included in PNG/PDF exports
 
 📏 Measure Tool:
   • Click "📏 Measure", then click two points on the map
@@ -1292,7 +1480,7 @@ func ShowMapWindow(s *store.Store, parentWindow fyne.Window, onNavigate func(per
 
 	// Create new window with room for control panel
 	mapWindow := fyne.CurrentApp().NewWindow("Map View - KrankyBear Genealogy")
-	mapWindow.Resize(fyne.NewSize(950, 800))  // Taller for control panel
+	mapWindow.Resize(savedMapWindowSize())
 	mapWindow.CenterOnScreen()
 
 	// Set close button action
@@ -1307,6 +1495,10 @@ func ShowMapWindow(s *store.Store, parentWindow fyne.Window, onNavigate func(per
 		mapView.buildControlPanel()
 	}
 
+	mapWindow.SetOnClosed(func() {
+		mapView.stopAnimation()
+		saveMapWindowSize(mapWindow)
+	})
 	mapWindow.SetContent(mapView)
 	mapWindow.Show()
 }
@@ -1323,7 +1515,7 @@ func showMapViewDialog(w fyne.Window, s *store.Store, personID int64, onNavigate
 
 	// Create map window with room for control panel
 	mapWindow := fyne.CurrentApp().NewWindow(fmt.Sprintf("Map View - %s", formatPersonName(*person)))
-	mapWindow.Resize(fyne.NewSize(950, 800))  // Taller for control panel
+	mapWindow.Resize(savedMapWindowSize())
 	mapWindow.CenterOnScreen()
 
 	// Create map view widget
@@ -1390,6 +1582,10 @@ func showMapViewDialog(w fyne.Window, s *store.Store, personID int64, onNavigate
 				formatPersonName(*person)), w)
 	}
 	
+	mapWindow.SetOnClosed(func() {
+		mapView.stopAnimation()
+		saveMapWindowSize(mapWindow)
+	})
 	mapWindow.SetContent(mapView)
 	mapWindow.Show()
 }
@@ -1454,86 +1650,64 @@ func (mv *MapView) SetPersonFocus(person *store.Person) {
 	}
 }
 
-// drawMigrationPaths draws lines connecting life events chronologically for each person.
+// drawMigrationPaths draws each person's journey: lines joining their birth,
+// marriages, life events, moves and death (or current address) in date order,
+// each with a small arrowhead showing the direction of travel. While the
+// timeline is narrowed or playing, every leg grows between the years of the
+// two events it joins, so the journey unfolds over time.
 func (mv *MapView) drawMigrationPaths(markers []*MapMarker, minX, minY int, gridStartX, gridStartY float32, tileSize float32) []fyne.CanvasObject {
-	// Group markers by person
-	personMarkers := make(map[int64][]*MapMarker)
-	for _, m := range markers {
-		personMarkers[m.PersonID] = append(personMarkers[m.PersonID], m)
-	}
-	
+	vw, vh := mv.viewportSize()
 	var pathObjects []fyne.CanvasObject
-	
-	// For each person, draw paths connecting their life events
-	for _, markers := range personMarkers {
-		if len(markers) < 2 {
-			continue // Need at least 2 events to draw a path
+
+	for _, person := range groupByPerson(markers) {
+		path := chronologicalPath(person)
+		if len(path) < 2 {
+			continue // need at least 2 places to draw a journey
 		}
-		
-		// Sort markers chronologically (birth first, then death)
-		// Birth markers (type 0) should come before death markers (type 1)
-		sortedMarkers := make([]*MapMarker, len(markers))
-		copy(sortedMarkers, markers)
-		
-		// Simple sort: birth -> marriage -> death/current
-		birthIdx := -1
-		deathIdx := -1
-		currentIdx := -1 // For living people's current address
-		marriageIndices := []int{}
-		
-		for i, m := range sortedMarkers {
-			switch m.Type {
-			case MarkerBirth:
-				birthIdx = i
-			case MarkerDeath:
-				deathIdx = i
-			case MarkerMarriage:
-				marriageIndices = append(marriageIndices, i)
-			case MarkerCurrentAddress:
-				currentIdx = i
+
+		// Green for people who are living (they have a current address), blue otherwise.
+		lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200}
+		for _, m := range path {
+			if m.Type == MarkerCurrentAddress {
+				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 200}
 			}
 		}
-		
-		// Determine end point: death for deceased, current address for living
-		endIdx := -1
-		if deathIdx >= 0 {
-			endIdx = deathIdx
-		} else if currentIdx >= 0 {
-			endIdx = currentIdx
-		}
-		
-		// Draw path from birth to end point (death or current location)
-		if birthIdx >= 0 && endIdx >= 0 {
-			birthMarker := sortedMarkers[birthIdx]
-			endMarker := sortedMarkers[endIdx]
-			
-			// Convert lat/lng to screen coordinates
-			birthTile := LatLngToTile(birthMarker.Latitude, birthMarker.Longitude, mv.zoomLevel)
-			birthOffset := latLngToTilePixelOffset(birthMarker.Latitude, birthMarker.Longitude, mv.zoomLevel)
-			birthX := gridStartX + float32((birthTile.X-minX)*int(tileSize)) + birthOffset.X
-			birthY := gridStartY + float32((birthTile.Y-minY)*int(tileSize)) + birthOffset.Y
-			
-			endTile := LatLngToTile(endMarker.Latitude, endMarker.Longitude, mv.zoomLevel)
-			endOffset := latLngToTilePixelOffset(endMarker.Latitude, endMarker.Longitude, mv.zoomLevel)
-			endX := gridStartX + float32((endTile.X-minX)*int(tileSize)) + endOffset.X
-			endY := gridStartY + float32((endTile.Y-minY)*int(tileSize)) + endOffset.Y
-			
-			// Draw line from birth to end location
-			// Use green for living people, blue for deceased
-			lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200} // Blue for deceased
-			if endIdx == currentIdx {
-				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 200} // Green for living
+
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			frac, visible := pathGrowth(extractYearFromDate(a.EventDate), extractYearFromDate(b.EventDate), mv.timelineYear)
+			if !visible {
+				continue
 			}
-			
+			ax, ay := mv.mapPixel(a.Latitude, a.Longitude, minX, minY, gridStartX, gridStartY)
+			bx, by := mv.mapPixel(b.Latitude, b.Longitude, minX, minY, gridStartX, gridStartY)
+			ex, ey := ax+(bx-ax)*frac, ay+(by-ay)*frac
+
+			cx0, cy0, cx1, cy1, ok := clipLine(ax, ay, ex, ey, float64(vw), float64(vh))
+			if !ok {
+				continue
+			}
 			line := canvas.NewLine(lineColor)
 			line.StrokeWidth = 2
-			line.Position1 = fyne.NewPos(birthX, birthY)
-			line.Position2 = fyne.NewPos(endX, endY)
-			
+			line.Position1 = fyne.NewPos(float32(cx0), float32(cy0))
+			line.Position2 = fyne.NewPos(float32(cx1), float32(cy1))
 			pathObjects = append(pathObjects, line)
+
+			// Arrowhead at the leading end, when that end is on screen and the leg is long enough.
+			length := math.Hypot(ex-ax, ey-ay)
+			if length > 24 && cx1 == ex && cy1 == ey {
+				ang := math.Atan2(ey-ay, ex-ax)
+				for _, side := range []float64{-0.45, 0.45} {
+					wing := canvas.NewLine(lineColor)
+					wing.StrokeWidth = 2
+					wing.Position1 = fyne.NewPos(float32(ex), float32(ey))
+					wing.Position2 = fyne.NewPos(float32(ex-10*math.Cos(ang+side)), float32(ey-10*math.Sin(ang+side)))
+					pathObjects = append(pathObjects, wing)
+				}
+			}
 		}
 	}
-	
+
 	return pathObjects
 }
 
@@ -1854,6 +2028,20 @@ func (mv *MapView) captureMapToFile(writer interface{ Write([]byte) (int, error)
 		draw.Draw(img, destRect, result.img, image.Point{}, draw.Over)
 	}
 	
+	// Heat map overlay (over the tiles, under paths and markers)
+	if mv.showHeat {
+		var pts []heatPoint
+		for _, m := range mv.filterMarkers() {
+			tc := LatLngToTile(m.Latitude, m.Longitude, mv.zoomLevel)
+			off := latLngToTilePixelOffset(m.Latitude, m.Longitude, mv.zoomLevel)
+			pts = append(pts, heatPoint{
+				X: float64((tc.X-minX)*tileSize) + float64(off.X),
+				Y: float64((tc.Y-minY)*tileSize) + float64(off.Y),
+			})
+		}
+		draw.Draw(img, img.Bounds(), renderHeatmap(pts, width, height, heatRadiusFor(width)), image.Point{}, draw.Over)
+	}
+
 	// Draw migration paths (underneath markers)
 	if mv.showPaths && len(mv.markers) > 0 {
 		mv.drawExportPaths(img, minX, minY, tileSize)
@@ -1898,41 +2086,24 @@ func (mv *MapView) downloadRawTile(x, y, zoom int) (image.Image, error) {
 
 // drawExportPaths draws migration paths on the export image.
 func (mv *MapView) drawExportPaths(img *image.RGBA, minX, minY, tileSize int) {
-	// Group markers by person
-	pathsByPerson := make(map[int64][]*MapMarker)
-	for _, m := range mv.markers {
-		pathsByPerson[m.PersonID] = append(pathsByPerson[m.PersonID], m)
-	}
-	
-	for _, personMarkers := range pathsByPerson {
-		if len(personMarkers) < 2 {
-			continue
-		}
-		
-		// Draw lines between chronological events
-		for i := 0; i < len(personMarkers)-1; i++ {
-			startMarker := personMarkers[i]
-			endMarker := personMarkers[i+1]
-			
-			// Calculate pixel positions
-			startTile := LatLngToTile(startMarker.Latitude, startMarker.Longitude, mv.zoomLevel)
-			startOffset := latLngToTilePixelOffset(startMarker.Latitude, startMarker.Longitude, mv.zoomLevel)
-			startX := (startTile.X-minX)*tileSize + int(startOffset.X)
-			startY := (startTile.Y-minY)*tileSize + int(startOffset.Y)
-			
-			endTile := LatLngToTile(endMarker.Latitude, endMarker.Longitude, mv.zoomLevel)
-			endOffset := latLngToTilePixelOffset(endMarker.Latitude, endMarker.Longitude, mv.zoomLevel)
-			endX := (endTile.X-minX)*tileSize + int(endOffset.X)
-			endY := (endTile.Y-minY)*tileSize + int(endOffset.Y)
-			
-			// Determine line color
-			lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200} // Blue for deceased
-			if i == len(personMarkers)-2 && endMarker.Type == MarkerCurrentAddress {
+	for _, person := range groupByPerson(mv.markers) {
+		path := chronologicalPath(person)
+		lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200} // Blue for deceased
+		for _, m := range path {
+			if m.Type == MarkerCurrentAddress {
 				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 200} // Green for living
 			}
-			
-			// Draw line
-			drawMapLine(img, startX, startY, endX, endY, lineColor)
+		}
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			aTile := LatLngToTile(a.Latitude, a.Longitude, mv.zoomLevel)
+			aOff := latLngToTilePixelOffset(a.Latitude, a.Longitude, mv.zoomLevel)
+			bTile := LatLngToTile(b.Latitude, b.Longitude, mv.zoomLevel)
+			bOff := latLngToTilePixelOffset(b.Latitude, b.Longitude, mv.zoomLevel)
+			drawMapLine(img,
+				(aTile.X-minX)*tileSize+int(aOff.X), (aTile.Y-minY)*tileSize+int(aOff.Y),
+				(bTile.X-minX)*tileSize+int(bOff.X), (bTile.Y-minY)*tileSize+int(bOff.Y),
+				lineColor)
 		}
 	}
 }
@@ -2115,4 +2286,70 @@ func (mv *MapView) convertPNGtoPDF(pngPath string, writer interface{ Write([]byt
 	
 	// Write PDF to output
 	return pdf.Output(writer)
+}
+
+// viewportSize returns the size of the map area in pixels, falling back to a
+// sensible default until the window has been laid out.
+func (mv *MapView) viewportSize() (int, int) {
+	if mv.viewW > 0 && mv.viewH > 0 {
+		return mv.viewW, mv.viewH
+	}
+	return 900, 600
+}
+
+// viewSizeChanged records a new map area size and, after the user stops
+// resizing, redraws the map so it fills the space.
+func (mv *MapView) viewSizeChanged(size fyne.Size) {
+	w, h := int(size.Width), int(size.Height)
+	if w <= 0 || h <= 0 || (w == mv.viewW && h == mv.viewH) {
+		return
+	}
+	mv.viewW, mv.viewH = w, h
+	if mv.resizeTimer != nil {
+		mv.resizeTimer.Stop()
+	}
+	// The timer fires on its own goroutine, and refreshMap touches widgets.
+	mv.resizeTimer = time.AfterFunc(150*time.Millisecond, func() { fyne.Do(mv.refreshMap) })
+}
+
+// mapAreaLayout gives the map every bit of space the window offers and tells
+// the MapView how big that is.
+type mapAreaLayout struct{ mv *MapView }
+
+func (l *mapAreaLayout) MinSize(_ []fyne.CanvasObject) fyne.Size { return fyne.NewSize(400, 300) }
+
+func (l *mapAreaLayout) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objs {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(size)
+	}
+	l.mv.viewSizeChanged(size)
+}
+
+const (
+	mapWindowWidthPref  = "mapWindowWidth"
+	mapWindowHeightPref = "mapWindowHeight"
+)
+
+// savedMapWindowSize returns the size the map window had when it was last
+// closed, or a laptop-friendly default the first time.
+func savedMapWindowSize() fyne.Size {
+	prefs := fyne.CurrentApp().Preferences()
+	w := float32(prefs.IntWithFallback(mapWindowWidthPref, 950))
+	h := float32(prefs.IntWithFallback(mapWindowHeightPref, 800))
+	if w < 500 || h < 400 {
+		return fyne.NewSize(950, 800)
+	}
+	return fyne.NewSize(w, h)
+}
+
+// saveMapWindowSize remembers the map window's size for next time.
+func saveMapWindowSize(win fyne.Window) {
+	size := win.Canvas().Size()
+	if size.Width < 500 || size.Height < 400 {
+		return
+	}
+	prefs := fyne.CurrentApp().Preferences()
+	prefs.SetInt(mapWindowWidthPref, int(size.Width))
+	prefs.SetInt(mapWindowHeightPref, int(size.Height))
 }

@@ -288,7 +288,7 @@ Build a modern, fast, cross-platform genealogy application that combines the bes
   - ✅ Marriage details hidden for living couples
   - ✅ Privacy notes displayed throughout exports
   - ✅ GDPR and privacy law compliance
-- **⏳ Password Protection**: Optional database encryption (future)
+- **✅ Password Protection**: Optional database encryption (SQLCipher) - released in v1.9.0, production ready
 
 ---
 
@@ -382,7 +382,8 @@ Build a modern, fast, cross-platform genealogy application that combines the bes
   - ✅ 18 zoom levels with auto-centering
   - ✅ Marker statistics display
   - ✅ Timeline slider - Completed in v1.7.0
-  - ⏳ Future enhancements: Heat maps and historical overlays (Phase 7+)
+  - ✅ Heat map overlay and animated timeline - v1.9.1
+  - ⏳ Historical overlays (deferred)
 
 ### Data Entry Helpers
 - **✅ Smart Date Entry**: Parse "May 1945", "1945", "abt 1945", etc. (v1.5.3)
@@ -823,7 +824,7 @@ See detailed release notes in assets/ReleaseNotes.txt for complete feature list 
    - ✅ Enhanced UI with two-row control panel
    - ✅ Apply Filters button for explicit control
    - ✅ Smart filtering of unknown/placeholder place names
-   - ⏳ Heat map overlay (deferred to Phase 7)
+   - ✅ Heat map overlay (completed in v1.9.1)
 
 6. ✅ **Geographic Reports & Analysis** (Phase 6) - COMPLETE
    - ✅ Geographic statistics in Statistics Dashboard
@@ -1192,7 +1193,7 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 - ✅ **Video thumbnails**: a real frame (about 1s in, rotated upright) for H.264 MP4/MOV videos, pure Go, no ffmpeg (`internal/videothumb`, using MIT-licensed `Eyevinn/hi264` + `Eyevinn/mp4ff`); made on add, plus a "Video Thumbnails..." backfill for existing videos. HEVC and fragmented MP4 keep the placeholder. `.m4v` is now an accepted video type, and every display-matrix orientation (rotations, flips, transpose) is handled
 - ✅ **Bulk Set / Write Dates**: tick photos in the Photo Timeline, then set one date on all of them and/or write their dates into EXIF; live preview, safety backup, linked originals never modified (dated copies, optional relink), per-item failure isolation
 
-**Password-Protected Databases** (⚠️ EXPERIMENTAL, implemented, awaiting manual testing)
+**Password-Protected Databases** (✅ production ready: in daily use since it was added, with set/change/remove exercised and no issues; the experimental label has been dropped)
 - ✅ Optional encryption via SQLCipher (`github.com/sjzar/go-sqlcipher` v0.0.5, pinned); plain databases keep the existing engine unchanged, so only protected ones use SQLCipher
 - ✅ Set / change / remove password (File > Database Password...): converts to a new verified file and keeps the original beside it
 - ✅ Password asked once per open/switch and at start-up when the last database is protected; min 4 characters with a strength hint toward 8+
@@ -1200,7 +1201,18 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 - ✅ Store tests run on both engines; real-data checks on copies of the test databases
 - ⏳ Needs `-tags sqlite_fts5` on every build (build scripts updated); Windows and Linux builds are untested
 - ⏳ "New Database..." and imports into a new database always create plain databases (set a password afterwards)
-- ⏳ Driver is a young third-party fork whose README says "not rigorously tested": hence the in-app experimental warning
+- ✅ Driver is a young third-party fork whose README says "not rigorously tested"; real-world use has been reliable, so the in-app "experimental" wording was replaced by a plain backup / lost-password warning
+
+---
+
+### ✅ v1.9.1 - Map Heat Map & Animation
+
+- ✅ **Heat Map overlay** (`ui/map_heatmap.go`): density of the markers currently shown, drawn over the tiles and under paths/markers; blue/green (few) to yellow/red (many); follows all filters and the timeline; included in PNG/PDF export
+- ✅ **Play / Pause** beside the timeline slider: steps year by year over about 15 seconds, drag the slider to take over; stops when the window closes
+- ✅ **Journey paths**: each person's birth, marriages, life events and moves are joined in date order (`chronologicalPath`) with direction arrows; every leg grows between its two years while the timeline moves (`pathGrowth`); paths are clipped to the map (`clipLine`)
+- ✅ **Map fills the window**: viewport follows the window size (`mapAreaLayout`) and redraws after resizing/maximising
+- ✅ Password Protection declared production ready; "experimental" wording removed
+- ⏳ Not done: animation does not yet capture to GIF/video; historical overlays remain deferred
 
 ---
 
@@ -1208,14 +1220,20 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 
 **Legend:** ✅ done · ⏳ planned or deferred · 🚫 won't do
 
+**Done**
+1. ✅ **Advanced Map Features** (Phase 7): heat map overlay and animated timeline/paths - implemented in v1.9.1 (see above)
+
+✅ **Password Protection** (Phase 7): SQLCipher encryption, production ready (no longer experimental)
+
 **Next up (planned, in priority order)**
-1. 🚧 **Password Protection** (Phase 7): implemented as EXPERIMENTAL in v1.9.0, awaiting testing
-   - Likely SQLCipher; CGO is not a blocker because release builds are compiled natively on Windows/Linux/macOS
-   - Needs: encrypted open/create, change/remove password, interaction with backup/restore and database switching
-2. ⏳ **Advanced Map Features** (Phase 7): heat map overlay and animated paths (Street View link done in v1.8.0)
-   - Timeline slider, measure tool and PNG/PDF export are done
-   - **Estimated Effort:** 10-15 hours
-3. ⏳ **HEVC/H.265 video thumbnails** (iPhone "High Efficiency" mode). H.264 thumbnails are done; HEVC would need a pure-Go HEVC decoder (e.g. `gen2brain/h265`) - only if it proves worthwhile
+1. ⏳ **Export the map animation as a GIF**: render each timeline year off-screen (reusing the PNG export, with heat map and paths) and write it with the standard library `image/gif`; no new dependency. For sharing with family
+2. ⏳ **Geocoding status in the Map window**: notice when places could not be located (or are still being geocoded in the background) so missing events are explained, listing the places with retry / edit. Builds on the Unmapped Places report
+3. ⏳ **Read media embedded in GEDCOM files (OBJE)**: currently dropped on import and merge, the main remaining interoperability gap
+4. ⏳ **Persistent map tile cache on disk**: instant redraw on maximise and reopen, and previously viewed areas work offline
+5. ⏳ **Animate all people coloured by family branch**: colour paths by surname/branch in the All People and Descendants views
+
+**Optional / low priority**
+- ⏳ **HEVC/H.265 video thumbnails** (iPhone "High Efficiency" mode). H.264 thumbnails are done; HEVC would need a pure-Go HEVC decoder (e.g. `gen2brain/h265`). Not vital: only if the effort proves small
 
 **Deferred (revisit only if needed)**
 - ⏳ Lazy Loading for large datasets: profiling in v1.7.0 showed the bottleneck was per-row queries, not the data load; revisit well past 10,000 people
@@ -1309,3 +1327,5 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 ---
 
 *Last Updated: October 28, 2026 - Added v1.7.1 (dependency update), marked out-of-scope items as Won't Do (🚫), and consolidated the duplicated future-release sections into one "Remaining Work" list. GEDCOM Merge released in v1.8.0; next planned: optional Password Protection.*
+
+*Updated December 10, 2026 - Password Protection declared production ready (experimental label removed); Advanced Map Features (heat map, animation) is now the top planned item and HEVC thumbnails are optional/low priority.*

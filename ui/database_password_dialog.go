@@ -28,9 +28,8 @@ type databaseEnv struct {
 // the next reload of that path, so the reload does not ask for the password again.
 var preopenedStores = map[string]*store.Store{}
 
-const experimentalWarning = "EXPERIMENTAL FEATURE. Password protection is new. Keep backup copies of your data in a " +
-	"safe place, and do not rely on it as your only copy. There is NO way to recover a lost password: without it " +
-	"nobody, including the developer, can open the database."
+const experimentalWarning = "Keep backup copies of your data in a safe place. There is NO way to recover a lost password: " +
+	"without it nobody, including the developer, can open the database."
 
 // showDatabasePasswordDialog is the "Database Password..." window: it shows
 // whether the open database is protected and offers set, change or remove.
