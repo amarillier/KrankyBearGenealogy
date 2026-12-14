@@ -1222,15 +1222,15 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 
 **Done**
 1. ✅ **Advanced Map Features** (Phase 7): heat map overlay and animated timeline/paths - implemented in v1.9.1 (see above)
+2. ✅ **Export the map animation as a GIF** (v1.9.2): `ui/map_gif.go` renders each timeline year off-screen (tiles, heat map, growing journeys, year label) with a shared median-cut palette and writes it with the standard library `image/gif`; progress dialog with Cancel
+3. ✅ **Geocoding status in the Map window** (v1.9.2): "⚠ N places not on the map" button explains places waiting to be looked up vs looked up and not found, who they affect, with "Look Up Now"
 
 ✅ **Password Protection** (Phase 7): SQLCipher encryption, production ready (no longer experimental)
 
 **Next up (planned, in priority order)**
-1. ⏳ **Export the map animation as a GIF**: render each timeline year off-screen (reusing the PNG export, with heat map and paths) and write it with the standard library `image/gif`; no new dependency. For sharing with family
-2. ⏳ **Geocoding status in the Map window**: notice when places could not be located (or are still being geocoded in the background) so missing events are explained, listing the places with retry / edit. Builds on the Unmapped Places report
-3. ⏳ **Read media embedded in GEDCOM files (OBJE)**: currently dropped on import and merge, the main remaining interoperability gap
-4. ⏳ **Persistent map tile cache on disk**: instant redraw on maximise and reopen, and previously viewed areas work offline
-5. ⏳ **Animate all people coloured by family branch**: colour paths by surname/branch in the All People and Descendants views
+1. ⏳ **Read media embedded in GEDCOM files (OBJE)**: currently dropped on import and merge, the main remaining interoperability gap
+2. ⏳ **Persistent map tile cache on disk**: instant redraw on maximise and reopen, and previously viewed areas work offline
+3. ⏳ **Animate all people coloured by family branch**: colour paths by surname/branch in the All People and Descendants views
 
 **Optional / low priority**
 - ⏳ **HEVC/H.265 video thumbnails** (iPhone "High Efficiency" mode). H.264 thumbnails are done; HEVC would need a pure-Go HEVC decoder (e.g. `gen2brain/h265`). Not vital: only if the effort proves small

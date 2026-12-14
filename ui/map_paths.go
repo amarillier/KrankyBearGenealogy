@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"math"
 	"sort"
 )
@@ -110,4 +111,66 @@ func clipLine(x0, y0, x1, y1, w, h float64) (cx0, cy0, cx1, cy1 float64, ok bool
 		}
 	}
 	return x0 + t0*dx, y0 + t0*dy, x0 + t1*dx, y0 + t1*dy, true
+}
+
+// pathLeg is one drawable stretch of a journey, in pixel coordinates. (X1,Y1)
+// is the visible end, which falls short of the leg's destination while the
+// leg is still growing.
+type pathLeg struct {
+	X0, Y0, X1, Y1 float64
+	Col            color.RGBA
+	Arrow          bool // long enough to carry a direction arrowhead
+}
+
+// buildPathLegs turns markers into the legs of every person's journey, as of
+// the given timeline year (0 shows every journey in full). project converts a
+// latitude/longitude to pixels. It is shared by the on-screen map and the GIF
+// export so both draw identical journeys.
+func buildPathLegs(markers []*MapMarker, year int, project func(lat, lng float64) (float64, float64)) []pathLeg {
+	var legs []pathLeg
+	for _, person := range groupByPerson(markers) {
+		path := chronologicalPath(person)
+		if len(path) < 2 {
+			continue // need at least 2 places to draw a journey
+		}
+
+		// Green for people who are living (they have a current address), blue otherwise.
+		col := color.RGBA{R: 100, G: 100, B: 255, A: 200}
+		for _, m := range path {
+			if m.Type == MarkerCurrentAddress {
+				col = color.RGBA{R: 50, G: 200, B: 50, A: 200}
+			}
+		}
+
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			frac := 1.0
+			if year > 0 {
+				var visible bool
+				frac, visible = pathGrowth(extractYearFromDate(a.EventDate), extractYearFromDate(b.EventDate), year)
+				if !visible {
+					continue
+				}
+			}
+			ax, ay := project(a.Latitude, a.Longitude)
+			bx, by := project(b.Latitude, b.Longitude)
+			ex, ey := ax+(bx-ax)*frac, ay+(by-ay)*frac
+			legs = append(legs, pathLeg{
+				X0: ax, Y0: ay, X1: ex, Y1: ey, Col: col,
+				Arrow: math.Hypot(ex-ax, ey-ay) > 24,
+			})
+		}
+	}
+	return legs
+}
+
+// arrowWings returns the two end points of the arrowhead strokes for a leg
+// (both strokes start at the leg's visible end).
+func arrowWings(l pathLeg) [2][2]float64 {
+	ang := math.Atan2(l.Y1-l.Y0, l.X1-l.X0)
+	var w [2][2]float64
+	for i, side := range [2]float64{-0.45, 0.45} {
+		w[i] = [2]float64{l.X1 - 10*math.Cos(ang+side), l.Y1 - 10*math.Sin(ang+side)}
+	}
+	return w
 }

@@ -93,6 +93,8 @@ type MapView struct {
 	zoomLabel          *widget.Label
 	statusLabel        *widget.Label
 	viewW, viewH       int         // size of the map area, set by mapAreaLayout (0 until first layout)
+	geoNoticeBtn       *widget.Button // warns when places in view have no map position
+	unlocated          []UnlocatedPlace
 	resizeTimer        *time.Timer // debounces redraws while the window is being resized
 	loadingLabel       *widget.Label
 	markerStatsLabel   *widget.Label
@@ -166,7 +168,10 @@ func (mv *MapView) buildUI() {
 		}
 	}
 	
-	statusBar := container.NewBorder(nil, nil, nil, nil, mv.statusLabel)
+	mv.geoNoticeBtn = widget.NewButton("", func() { mv.showUnlocatedDialog() })
+	mv.geoNoticeBtn.Importance = widget.WarningImportance
+	mv.geoNoticeBtn.Hide()
+	statusBar := container.NewBorder(nil, nil, nil, mv.geoNoticeBtn, mv.statusLabel)
 
 	// Wrap map canvas in a scroll container to enforce bounds/clipping
 	// This prevents map content from rendering outside its area
@@ -1172,6 +1177,9 @@ func (mv *MapView) loadMarkers() {
 
 	// Update marker statistics
 	mv.updateMarkerStats()
+
+	// Warn about places in this view that couldn't be drawn (not geocoded yet / not found)
+	mv.updateUnlocatedNotice()
 }
 
 // updateTimelineRange recomputes the timeline slider's min/max years from
@@ -1437,6 +1445,17 @@ func (mv *MapView) showHelp() {
     Boston; his move to and death in New York; then his
     descendants' migration line stretch west to Dallas and Austin.
 
+🎞️ Export as GIF:
+  • Export... → "Export Timeline as Animated GIF" saves the timeline
+    animation (with your filters, heat map and paths) as a GIF to share
+  • The GIF shows exactly what is visible: zoom and position the map
+    first so every event you want is in view, then export
+
+⚠ Places Not on the Map:
+  • If a button appears at the bottom right, some events in this view
+    have places with no map position. Click it to see which and why,
+    then "Look Up Now" to locate them
+
 ▶ Play (animation):
   • Click "▶ Play" next to the timeline to watch the family's story
     unfold year by year: pins appear, each journey grows leg by
@@ -1657,53 +1676,30 @@ func (mv *MapView) SetPersonFocus(person *store.Person) {
 // two events it joins, so the journey unfolds over time.
 func (mv *MapView) drawMigrationPaths(markers []*MapMarker, minX, minY int, gridStartX, gridStartY float32, tileSize float32) []fyne.CanvasObject {
 	vw, vh := mv.viewportSize()
+	project := func(lat, lng float64) (float64, float64) {
+		return mv.mapPixel(lat, lng, minX, minY, gridStartX, gridStartY)
+	}
+
 	var pathObjects []fyne.CanvasObject
+	newLine := func(x0, y0, x1, y1 float64, col color.RGBA) {
+		line := canvas.NewLine(col)
+		line.StrokeWidth = 2
+		line.Position1 = fyne.NewPos(float32(x0), float32(y0))
+		line.Position2 = fyne.NewPos(float32(x1), float32(y1))
+		pathObjects = append(pathObjects, line)
+	}
 
-	for _, person := range groupByPerson(markers) {
-		path := chronologicalPath(person)
-		if len(path) < 2 {
-			continue // need at least 2 places to draw a journey
+	for _, leg := range buildPathLegs(markers, mv.timelineYear, project) {
+		cx0, cy0, cx1, cy1, ok := clipLine(leg.X0, leg.Y0, leg.X1, leg.Y1, float64(vw), float64(vh))
+		if !ok {
+			continue
 		}
+		newLine(cx0, cy0, cx1, cy1, leg.Col)
 
-		// Green for people who are living (they have a current address), blue otherwise.
-		lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200}
-		for _, m := range path {
-			if m.Type == MarkerCurrentAddress {
-				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 200}
-			}
-		}
-
-		for i := 0; i+1 < len(path); i++ {
-			a, b := path[i], path[i+1]
-			frac, visible := pathGrowth(extractYearFromDate(a.EventDate), extractYearFromDate(b.EventDate), mv.timelineYear)
-			if !visible {
-				continue
-			}
-			ax, ay := mv.mapPixel(a.Latitude, a.Longitude, minX, minY, gridStartX, gridStartY)
-			bx, by := mv.mapPixel(b.Latitude, b.Longitude, minX, minY, gridStartX, gridStartY)
-			ex, ey := ax+(bx-ax)*frac, ay+(by-ay)*frac
-
-			cx0, cy0, cx1, cy1, ok := clipLine(ax, ay, ex, ey, float64(vw), float64(vh))
-			if !ok {
-				continue
-			}
-			line := canvas.NewLine(lineColor)
-			line.StrokeWidth = 2
-			line.Position1 = fyne.NewPos(float32(cx0), float32(cy0))
-			line.Position2 = fyne.NewPos(float32(cx1), float32(cy1))
-			pathObjects = append(pathObjects, line)
-
-			// Arrowhead at the leading end, when that end is on screen and the leg is long enough.
-			length := math.Hypot(ex-ax, ey-ay)
-			if length > 24 && cx1 == ex && cy1 == ey {
-				ang := math.Atan2(ey-ay, ex-ax)
-				for _, side := range []float64{-0.45, 0.45} {
-					wing := canvas.NewLine(lineColor)
-					wing.StrokeWidth = 2
-					wing.Position1 = fyne.NewPos(float32(ex), float32(ey))
-					wing.Position2 = fyne.NewPos(float32(ex-10*math.Cos(ang+side)), float32(ey-10*math.Sin(ang+side)))
-					pathObjects = append(pathObjects, wing)
-				}
+		// Arrowhead at the leading end, when that end is on screen.
+		if leg.Arrow && cx1 == leg.X1 && cy1 == leg.Y1 {
+			for _, wing := range arrowWings(leg) {
+				newLine(leg.X1, leg.Y1, wing[0], wing[1], leg.Col)
 			}
 		}
 	}
@@ -1865,8 +1861,13 @@ func (mv *MapView) showExportDialog() {
 	})
 	pdfBtn.Importance = widget.HighImportance
 	
+	gifBtn := widget.NewButton("Export Timeline as Animated GIF", func() {
+		mv.exportMapAsGIF()
+	})
+	gifBtn.Importance = widget.HighImportance
+
 	// Info label
-	infoLabel := widget.NewLabel("Export the current map view with all visible markers and paths.")
+	infoLabel := widget.NewLabel("Export the current map view with all visible markers and paths, or the whole timeline as an animated GIF (follows the filters, heat map and paths shown).\n\nTip: the GIF shows exactly what is visible now, so zoom and position the map to include every event you want before exporting.")
 	infoLabel.Wrapping = fyne.TextWrapWord
 	
 	// Dialog content
@@ -1877,11 +1878,12 @@ func (mv *MapView) showExportDialog() {
 		widget.NewLabel(""),
 		pngBtn,
 		pdfBtn,
+		gifBtn,
 	)
 	
 	// Show dialog
 	exportDialog := dialog.NewCustom("Export Map", "Cancel", content, mv.window)
-	exportDialog.Resize(fyne.NewSize(400, 250))
+	exportDialog.Resize(fyne.NewSize(420, 320))
 	exportDialog.Show()
 }
 
@@ -2088,10 +2090,10 @@ func (mv *MapView) downloadRawTile(x, y, zoom int) (image.Image, error) {
 func (mv *MapView) drawExportPaths(img *image.RGBA, minX, minY, tileSize int) {
 	for _, person := range groupByPerson(mv.markers) {
 		path := chronologicalPath(person)
-		lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 200} // Blue for deceased
+		lineColor := color.RGBA{R: 100, G: 100, B: 255, A: 255} // Blue for deceased
 		for _, m := range path {
 			if m.Type == MarkerCurrentAddress {
-				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 200} // Green for living
+				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 255} // Green for living
 			}
 		}
 		for i := 0; i+1 < len(path); i++ {

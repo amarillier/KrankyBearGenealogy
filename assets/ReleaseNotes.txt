@@ -4,6 +4,44 @@ KrankyBear Genealogy - Release Notes
 - Gramps load time - around 8 seconds to load, then open recent, about 12-15 seconds before ready
 - PAF load time about 2 seconds until fully ready to use with most recent database open
 
+Version 1.9.2 - December 10, 2026
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Share the Map Animation as a GIF + Missing-Place Notice on the Map
+
+Major Features:
+• Export the Map Timeline as an Animated GIF - Share the Family Story Anywhere
+• The Map Now Tells You When Places Are Missing and Why
+• Map Pan Arrows Fixed (Up Now Moves North)
+
+🎞️ Animated GIF Export:
+  • Export... → "Export Timeline as Animated GIF" saves the timeline animation
+    as a standard GIF that plays in any browser, email or chat, with no
+    software needed to watch it
+  • Tip: it shows exactly what is visible, so zoom and position the map to
+    include every event you want, check it, then export
+  • It shows what you see on the map: the same view, zoom, filters, heat map
+    and migration paths, with the year shown in the corner as pins appear and
+    each journey grows. It loops, and holds the final picture for a few seconds
+  • A progress window appears while it is made (it can be cancelled). Frames are
+    up to 1280 x 800 and at most 75, so the file stays a sensible size; very long
+    histories skip years evenly
+  • Needs an internet connection, as the map pictures are downloaded for it
+
+⚠ Places Not on the Map:
+  • When a place used by an event in the current map view has no map position,
+    a "⚠ N places not on the map" button appears at the bottom right
+  • It explains each place: still waiting to be looked up (the background
+    geocoder runs shortly after start-up, then every 30 minutes) or looked up
+    but not found, who it affects, and a "Look Up Now" button to locate them
+    right away, then redraws the map
+  • Previously these events were simply missing from the map with no explanation
+
+🧭 Pan Arrows:
+  • The up and down pan arrows were reversed: up moved the map south. Up now
+    moves north, down moves south, matching left and right
+  • The pan distance is now consistent at northern and southern latitudes
+
+
 Version 1.9.1 - December 10, 2026
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Map Heat Map + Animated Timeline + Password Protection Now Production Ready
