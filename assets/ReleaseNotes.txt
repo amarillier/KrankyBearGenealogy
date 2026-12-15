@@ -96,6 +96,13 @@ GEDCOM Export Now Carries the Whole Story: Life Events, Sources, Photos
   - "Remove Missing from Recent" clears, in one click, the recent databases whose
     files you have deleted or moved (it lists them first; no files are touched)
 
+• Import a GEDCOM Zip Directly
+  - File → Import GEDCOM (and Merge GEDCOM) now accept the .zip made by "Zip the
+    GEDCOM and its media": the photos and documents inside are imported with it,
+    with no need to unzip first. Anything unpacked is removed afterwards
+  - Unsafe or unusable zips (paths that escape the folder, no GEDCOM file, or
+    several) are refused with a clear message
+
 • Drag and Drop a Database to Open It
   - Drop a KrankyBear .db file from Finder or Explorer onto the main window to
     open it. The file is checked first: a Gramps database is not opened (it

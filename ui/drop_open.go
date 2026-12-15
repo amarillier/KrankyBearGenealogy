@@ -88,7 +88,7 @@ func decideDrop(paths []string) dropDecision {
 		return dropDecision{Title: "GenoPro File", Message: fmt.Sprintf("%s is a GenoPro file. Use File → Import GenoPro to bring it in.", name)}
 	case ".zip":
 		return dropDecision{Title: "Zip File", Message: fmt.Sprintf(
-			"%s is a zip file. Unzip it first, then use File → Import GEDCOM on the .ged file inside.", name)}
+			"%s is a zip file. If it was exported from KrankyBear (a GEDCOM with its photos), use File → Import GEDCOM and choose the zip.", name)}
 	}
 	return dropDecision{Title: "Unsupported File", Message: fmt.Sprintf(
 		"%s is not a file KrankyBear can open. Drop a KrankyBear database (.db).", name)}

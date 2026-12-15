@@ -116,13 +116,16 @@ func showGedcomMerge(w fyne.Window, s *store.Store, refreshAll func()) {
 				return
 			}
 			if len(rows) == 0 {
+				if parsed.Cleanup != nil {
+					parsed.Cleanup()
+				}
 				dialog.ShowInformation("Merge GEDCOM", "That file contains no people.", w)
 				return
 			}
 			openGedcomMergeWindow(w, s, filepath.Base(path), parsed, rows, refreshAll)
 		})
 	}, w)
-	fd.SetFilter(storage.NewExtensionFileFilter([]string{".ged", ".GED"}))
+	fd.SetFilter(storage.NewExtensionFileFilter([]string{".ged", ".GED", ".zip", ".ZIP"}))
 	fd.Show()
 }
 
@@ -367,7 +370,12 @@ func openGedcomMergeWindow(parent fyne.Window, s *store.Store, fileName string, 
 	split.SetOffset(0.45)
 	win.SetContent(container.NewBorder(top, bottom, nil, nil, split))
 	win.Resize(fyne.NewSize(1100, 700))
-	win.SetOnClosed(func() { gedcomMergeWindow = nil })
+	win.SetOnClosed(func() {
+		gedcomMergeWindow = nil
+		if parsed.Cleanup != nil {
+			parsed.Cleanup() // remove the unpacked zip, if the file was one
+		}
+	})
 	updateSummary()
 	win.Show()
 }

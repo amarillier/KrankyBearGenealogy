@@ -849,7 +849,7 @@ func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string
 
 	// Menu buttons for import/export (defined after reloadWithDatabase)
 	importBtn := widget.NewButton("Import GEDCOM", func() {
-		showImportOptionsDialog(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".ged", "GEDCOM", importGedcomWithNote)
+		showImportOptionsDialog(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".ged|.zip", "GEDCOM", importGedcomWithNote)
 	})
 
 	importGenoProBtn := widget.NewButton("Import GenoPro", func() {
@@ -2590,11 +2590,18 @@ func setupKeyboardShortcuts(a fyne.App, w fyne.Window, cfg *config.Config, tabs 
 // storageFilter implements fyne.FileFilter for file dialogs.
 type storageFilter struct{ ext string }
 
+// ext may list several extensions separated by "|", e.g. ".ged|.zip".
 func (f storageFilter) Matches(uri fyne.URI) bool {
-	return strings.HasSuffix(strings.ToLower(uri.Path()), strings.ToLower(f.ext))
+	p := strings.ToLower(uri.Path())
+	for _, e := range strings.Split(f.ext, "|") {
+		if strings.HasSuffix(p, strings.ToLower(e)) {
+			return true
+		}
+	}
+	return false
 }
 
-func (f storageFilter) Name() string { return f.ext + " files" }
+func (f storageFilter) Name() string { return strings.ReplaceAll(f.ext, "|", ", ") + " files" }
 
 // showPersonDialog shows a dialog to create or edit a person.
 func showPersonDialog(w fyne.Window, s *store.Store, p *store.Person, onSave func()) {

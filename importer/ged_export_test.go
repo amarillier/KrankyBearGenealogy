@@ -542,3 +542,81 @@ func TestExportZipUnpacksAndImports(t *testing.T) {
 		t.Errorf("import from the unpacked zip: %+v", imp)
 	}
 }
+
+// A zip exported by KrankyBear imports directly: people, events and photos, with the
+// unpacked copy removed afterwards.
+func TestImportDirectFromZip(t *testing.T) {
+	dir := t.TempDir()
+	src, _, _ := richTree(t, dir)
+	out := filepath.Join(dir, "out", "tree.ged")
+	os.MkdirAll(filepath.Dir(out), 0o755)
+	rep, err := Export(out, src, ExportOptions{Media: MediaCopied, Zip: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(t.TempDir(), "moved.zip") // somewhere else, under another name
+	data, _ := os.ReadFile(rep.ZipPath)
+	os.WriteFile(zipPath, data, 0o644)
+	os.RemoveAll(filepath.Join(dir, "out")) // the originals are gone
+
+	dst := newTestStore(t)
+	imp, err := ImportWithReport(zipPath, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imp.Media != 2 || len(imp.MissingMedia) != 0 || imp.People == 0 || imp.Events == 0 {
+		t.Errorf("import from zip: %+v", imp)
+	}
+
+	// Parsing alone leaves the unpacked folder until Cleanup is called, and Cleanup is repeatable.
+	parsed, err := ParseGedcom(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(parsed.BaseDir); err != nil {
+		t.Fatalf("unpacked folder should exist until cleaned up: %v", err)
+	}
+	parsed.Cleanup()
+	parsed.Cleanup()
+	if _, err := os.Stat(parsed.BaseDir); !os.IsNotExist(err) {
+		t.Errorf("unpacked folder was not removed")
+	}
+}
+
+func TestGedcomZipRejectsBadArchives(t *testing.T) {
+	build := func(entries map[string]string) string {
+		p := filepath.Join(t.TempDir(), "x.zip")
+		f, _ := os.Create(p)
+		zw := zip.NewWriter(f)
+		for name, body := range entries {
+			w, _ := zw.Create(name)
+			w.Write([]byte(body))
+		}
+		zw.Close()
+		f.Close()
+		return p
+	}
+	ged := "0 HEAD\n0 @I1@ INDI\n1 NAME A /B/\n0 TRLR\n"
+	cases := map[string]map[string]string{
+		"no GEDCOM":    {"readme.txt": "hi"},
+		"two GEDCOMs":  {"a.ged": ged, "b.ged": ged},
+		"path escape":  {"../evil.ged": ged},
+		"absolute":     {"/etc/evil.ged": ged},
+		"drive letter": {"C:/evil.ged": ged},
+	}
+	for name, entries := range cases {
+		if _, err := ParseGedcom(build(entries)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	// One GEDCOM at the top beats a nested one, and Mac metadata is ignored.
+	p := build(map[string]string{"tree.ged": ged, "old/backup.ged": ged, "__MACOSX/._tree.ged": "junk"})
+	parsed, err := ParseGedcom(p)
+	if err != nil || len(parsed.People) != 1 {
+		t.Fatalf("top-level GEDCOM: %v %+v", err, parsed)
+	}
+	parsed.Cleanup()
+	if _, err := ParseGedcom(filepath.Join(t.TempDir(), "missing.zip")); err == nil {
+		t.Errorf("missing zip should fail")
+	}
+}

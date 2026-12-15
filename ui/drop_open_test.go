@@ -63,7 +63,7 @@ func TestDecideDrop(t *testing.T) {
 	if d := decideDrop([]string{ours, gramps}); d.OpenPath != "" || d.Title == "" {
 		t.Errorf("several files: %+v", d)
 	}
-	for ext, want := range map[string]string{"tree.ged": "Import GEDCOM", "x.GEDCOM": "Import GEDCOM", "f.gno": "Import GenoPro", "pack.zip": "Unzip", "notes.txt": "not a file"} {
+	for ext, want := range map[string]string{"tree.ged": "Import GEDCOM", "x.GEDCOM": "Import GEDCOM", "f.gno": "Import GenoPro", "pack.zip": "choose the zip", "notes.txt": "not a file"} {
 		d := decideDrop([]string{"/some/dir/" + ext})
 		if d.OpenPath != "" || !strings.Contains(d.Message, want) {
 			t.Errorf("%s: %+v", ext, d)

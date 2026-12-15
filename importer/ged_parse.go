@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -106,6 +107,9 @@ type ParsedGedcom struct {
 	BaseDir string
 	// MediaDirs are further folders to look in for media files.
 	MediaDirs []string
+	// Cleanup, when set, removes the temporary folder a zip was unpacked into. Call it
+	// once the photos have been read (and also if the file is abandoned). Safe to call twice.
+	Cleanup func()
 }
 
 // parseGedcomDate converts GEDCOM date format to a more readable format.
@@ -168,6 +172,20 @@ func continuationValue(line string) string {
 
 // ParseGedcom reads a GEDCOM file into memory without touching any database.
 func ParseGedcom(path string) (*ParsedGedcom, error) {
+	if IsGedcomZip(path) {
+		ged, cleanup, err := extractGedcomZip(path)
+		if err != nil {
+			return nil, err
+		}
+		parsed, err := ParseGedcom(ged)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		var once sync.Once
+		parsed.Cleanup = func() { once.Do(cleanup) }
+		return parsed, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -645,6 +663,9 @@ func ImportWithReport(path string, s *store.Store) (*ImportReport, error) {
 	parsed, err := ParseGedcom(path)
 	if err != nil {
 		return nil, err
+	}
+	if parsed.Cleanup != nil {
+		defer parsed.Cleanup()
 	}
 	_, extras, err := writeParsed(parsed, s)
 	if err != nil {
