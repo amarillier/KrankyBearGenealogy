@@ -1228,7 +1228,7 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 ✅ **Password Protection** (Phase 7): SQLCipher encryption, production ready (no longer experimental)
 
 **Next up (planned, in priority order)**
-1. ⏳ **Read media embedded in GEDCOM files (OBJE)**: currently dropped on import and merge, the main remaining interoperability gap
+1. 🔶 **GEDCOM media and life events (OBJE)** (v1.10.0): export now writes life events, sources, citations, alternate names and media (none / linked by full path / copied beside the file with relative paths); import and merge read life events, sources and OBJE media. The Gramps database import was extended the same way and several bugs fixed (dates, marriages, notes, gender). Round trip and the Gramps example database are tested; **still to test GEDCOM files exported from real Gramps (Windows)**
 2. ⏳ **Persistent map tile cache on disk**: instant redraw on maximise and reopen, and previously viewed areas work offline
 3. ⏳ **Animate all people coloured by family branch**: colour paths by surname/branch in the All People and Descendants views
 

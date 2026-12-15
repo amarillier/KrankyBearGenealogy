@@ -149,6 +149,9 @@ type MergeResult struct {
 	SourcesAdded           int
 	CitationsAdded         int
 	AltNamesAdded          int
+	EventsAdded            int
+	MediaAdded             int
+	MissingMedia           []string // media files the GEDCOM file refers to that were not found
 }
 
 func (r MergeResult) String() string {
@@ -157,6 +160,12 @@ func (r MergeResult) String() string {
 	if r.CitationsAdded+r.SourcesAdded+r.AltNamesAdded > 0 {
 		out += fmt.Sprintf("; %d sources, %d citations, %d alternate names added",
 			r.SourcesAdded, r.CitationsAdded, r.AltNamesAdded)
+	}
+	if r.EventsAdded+r.MediaAdded > 0 {
+		out += fmt.Sprintf("; %d life events, %d photos/documents added", r.EventsAdded, r.MediaAdded)
+	}
+	if len(r.MissingMedia) > 0 {
+		out += fmt.Sprintf("; %d media files not found", len(r.MissingMedia))
 	}
 	return out
 }
@@ -238,6 +247,7 @@ func ApplyMerge(s *store.Store, parsed *ParsedGedcom, plan MergePlan) (MergeResu
 		return rollback(err)
 	}
 	res.SourcesAdded, res.CitationsAdded, res.AltNamesAdded = extras.Sources, extras.Citations, extras.AltNames
+	res.EventsAdded, res.MediaAdded, res.MissingMedia = extras.Events, extras.Media, extras.MissingMedia
 
 	addRel := func(rel *store.Relationship) error {
 		if rel.SubjectID == rel.ObjectID {

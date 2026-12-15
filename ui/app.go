@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -848,7 +849,7 @@ func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string
 
 	// Menu buttons for import/export (defined after reloadWithDatabase)
 	importBtn := widget.NewButton("Import GEDCOM", func() {
-		showImportOptionsDialog(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".ged", "GEDCOM", importer.Import)
+		showImportOptionsDialog(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".ged", "GEDCOM", importGedcomWithNote)
 	})
 
 	importGenoProBtn := widget.NewButton("Import GenoPro", func() {
@@ -856,7 +857,8 @@ func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string
 	})
 
 	importGrampsBtn := widget.NewButton("Import Gramps", func() {
-		showImportOptionsDialog(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".db", "Gramps", importer.ImportGramps)
+		showImportOptionsDialogWith(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, ".db", "Gramps",
+			nil, prepareGrampsImport(w))
 	})
 
 	exportBtn := widget.NewButton("Export GEDCOM", func() {
@@ -4498,7 +4500,25 @@ func getInLawRelationship(s *store.Store, fromID, toID int64) string {
 // showImportOptionsDialog displays a dialog to choose import destination
 func showImportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, getStore func() *store.Store,
 	reloadWithDatabase func(string, ...bool), refreshAll func(), fileExt string, formatName string,
-	importFunc func(string, *store.Store) error) {
+	importFunc importerFn) {
+	showImportOptionsDialogWith(w, cfg, dbPath, getStore, reloadWithDatabase, refreshAll, fileExt, formatName, importFunc, nil)
+}
+
+// importerFn reads one import file into a store.
+type importerFn = func(string, *store.Store) error
+
+// importPrepare runs once the file to import is chosen and before anything is
+// written. It may ask the user something about that file, then calls next with the
+// import function to use. If it never calls next, the import is cancelled.
+type importPrepare = func(path string, next func(importerFn))
+
+// showImportOptionsDialogWith is showImportOptionsDialog with an optional prepare step.
+func showImportOptionsDialogWith(w fyne.Window, cfg *config.Config, dbPath string, getStore func() *store.Store,
+	reloadWithDatabase func(string, ...bool), refreshAll func(), fileExt string, formatName string,
+	importFunc importerFn, prepare importPrepare) {
+	if prepare == nil {
+		prepare = func(_ string, next func(importerFn)) { next(importFunc) }
+	}
 
 	importDestination := "current" // "current" or "new"
 
@@ -4527,81 +4547,82 @@ func showImportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, g
 		}
 
 		if importDestination == "new" {
-			// First, prompt for the file to import
-			importFd := dialog.NewFileOpen(func(r fyne.URIReadCloser, importErr error) {
-				if importErr != nil || r == nil {
+			// Step 1: where to create the new database. Step 2: which file to import into it.
+			dbFd := dialog.NewFileSave(func(uc fyne.URIWriteCloser, err error) {
+				if err != nil || uc == nil {
 					return
 				}
-				importPath := r.URI().Path()
-				r.Close()
+				newDBPath := uc.URI().Path()
+				uc.Close()
 
-				// Suggest database name based on import file name
-				importFileName := filepath.Base(importPath)
-				suggestedDBName := strings.TrimSuffix(importFileName, filepath.Ext(importFileName)) + ".db"
+				// The save dialog may leave an empty placeholder file. Remove it so
+				// cancelling a later step leaves nothing behind; the database creates its own.
+				removeIfEmpty := func(path string) {
+					if st, err := os.Stat(path); err == nil && st.Size() == 0 {
+						os.Remove(path)
+					}
+				}
+				removeIfEmpty(newDBPath)
+				if !strings.HasSuffix(newDBPath, ".db") {
+					newDBPath += ".db"
+					removeIfEmpty(newDBPath)
+				}
 
-				// Now prompt for new database location
-				dbFd := dialog.NewFileSave(func(uc fyne.URIWriteCloser, err error) {
-					if err != nil || uc == nil {
+				importFd := dialog.NewFileOpen(func(r fyne.URIReadCloser, importErr error) {
+					if importErr != nil || r == nil {
 						return
 					}
-					newDBPath := uc.URI().Path()
-					uc.Close()
+					importPath := r.URI().Path()
+					r.Close()
 
-					// Ensure .db extension
-					if !strings.HasSuffix(newDBPath, ".db") {
-						newDBPath += ".db"
-					}
-
-					// Create new database
-					newStore, err := store.Open(newDBPath)
-					if err != nil {
-						dialog.ShowError(fmt.Errorf("Failed to create new database: %w", err), w)
-						return
-					}
-
-					// Initialize schema
-					if err := newStore.InitSchema(); err != nil {
-						newStore.Close()
-						dialog.ShowError(fmt.Errorf("Failed to initialize database: %w", err), w)
-						return
-					}
-
-					// Run migrations
-					if err := newStore.MigrateSchema(); err != nil {
-						newStore.Close()
-						dialog.ShowError(fmt.Errorf("Failed to migrate database: %w", err), w)
-						return
-					}
-
-					// Import into the NEW database (before switching to it),
-					// running in the background so the UI doesn't freeze.
-					runWithProgress(w, "Importing",
-						fmt.Sprintf("Importing %s file...\nThis may take a moment for large files.", formatName),
-						func() error { return importFunc(importPath, newStore) },
-						func(err error) {
-							// Close the new store before reloading
+					prepare(importPath, func(importFunc importerFn) {
+						// Create the new database
+						newStore, err := store.Open(newDBPath)
+						if err != nil {
+							dialog.ShowError(fmt.Errorf("Failed to create new database: %w", err), w)
+							return
+						}
+						if err := newStore.InitSchema(); err != nil {
 							newStore.Close()
+							dialog.ShowError(fmt.Errorf("Failed to initialize database: %w", err), w)
+							return
+						}
+						if err := newStore.MigrateSchema(); err != nil {
+							newStore.Close()
+							dialog.ShowError(fmt.Errorf("Failed to migrate database: %w", err), w)
+							return
+						}
 
-							if err != nil {
-								dialog.ShowError(fmt.Errorf("%s import failed: %w", formatName, err), w)
-								return
-							}
+						// Import into the NEW database (before switching to it),
+						// running in the background so the UI doesn't freeze.
+						runWithProgress(w, "Importing",
+							fmt.Sprintf("Importing %s file...\nThis may take a moment for large files.", formatName),
+							func() error { return importFunc(importPath, newStore) },
+							func(err error) {
+								// Close the new store before reloading
+								newStore.Close()
 
-							// NOW switch to the new database (which now has imported data)
-							// Pass true to suppress the "Database Loaded" dialog
-							reloadWithDatabase(newDBPath, true)
+								if err != nil {
+									dialog.ShowError(fmt.Errorf("%s import failed: %w", formatName, err), w)
+									return
+								}
 
-							// Show import success message
-							dialog.ShowInformation("Import Complete",
-								fmt.Sprintf("✅ New database created and %s file imported successfully!\n\nDatabase: %s\n\nRecords imported - no sample data needed.", formatName, filepath.Base(newDBPath)), w)
-						})
+								// NOW switch to the new database (which now has imported data)
+								// Pass true to suppress the "Database Loaded" dialog
+								reloadWithDatabase(newDBPath, true)
+
+								dialog.ShowInformation("Import Complete",
+									fmt.Sprintf("✅ New database created and %s file imported successfully!\n\nDatabase: %s\n\nRecords imported - no sample data needed.", formatName, filepath.Base(newDBPath))+takeImportNote(), w)
+							})
+					})
 				}, w)
-
-				dbFd.SetFileName(suggestedDBName)
-				dbFd.Show()
+				importFd.SetTitleText(fmt.Sprintf("Step 2 of 2: Choose the %s file to import", formatName))
+				importFd.SetFilter(storageFilter{ext: fileExt})
+				importFd.Show()
 			}, w)
-			importFd.SetFilter(storageFilter{ext: fileExt})
-			importFd.Show()
+			dbFd.SetTitleText("Step 1 of 2: Name the new database")
+			dbFd.SetFileName(strings.ToLower(formatName) + "-import.db")
+			dbFd.Show()
 		} else {
 			// Import into current database
 			fd := dialog.NewFileOpen(func(r fyne.URIReadCloser, err error) {
@@ -4611,6 +4632,7 @@ func showImportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, g
 				importPath := r.URI().Path()
 				r.Close()
 
+				prepare(importPath, func(importFunc importerFn) {
 				runWithProgress(w, "Importing",
 					fmt.Sprintf("Importing %s file...\nThis may take a moment for large files.", formatName),
 					func() error { return importFunc(importPath, getStore()) },
@@ -4619,9 +4641,10 @@ func showImportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, g
 							dialog.ShowError(fmt.Errorf("%s import failed: %w", formatName, err), w)
 							return
 						}
-						dialog.ShowInformation("Import Complete", fmt.Sprintf("%s file imported successfully!", formatName), w)
+						dialog.ShowInformation("Import Complete", fmt.Sprintf("%s file imported successfully!", formatName)+takeImportNote(), w)
 						refreshAll()
 					})
+				})
 			}, w)
 			fd.SetFilter(storageFilter{ext: fileExt})
 			fd.Show()
@@ -4769,10 +4792,38 @@ func showExportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, g
 	exportType := widget.NewRadioGroup(exportTypeOptions, func(string) {})
 	exportType.SetSelected(exportTypeOptions[0]) // Default to entire database
 
+	// Photos, documents and videos
+	mediaOptions := []string{
+		"Do not include photos and documents",
+		"Link to photos and documents where they are (full file paths)",
+		"Copy photos and documents into a folder beside the file (portable)",
+	}
+	zipCheck := widget.NewCheck("Also create a single .zip file with the GEDCOM file and media folder, ready to share", nil)
+	zipCheck.Disable()
+	mediaChoice := widget.NewRadioGroup(mediaOptions, func(sel string) {
+		// A zip only makes sense when every path is relative, i.e. the Copy option
+		if sel == mediaOptions[2] {
+			zipCheck.Enable()
+		} else {
+			zipCheck.SetChecked(false)
+			zipCheck.Disable()
+		}
+	})
+	mediaChoice.SetSelected(mediaOptions[1])
+	mediaHelp := widget.NewLabel("Life events, sources, citations and alternate names are always included.\n\n" +
+		"Photos kept inside the database are always written to a folder named after the file, beside it. " +
+		"To move an export to another computer, choose Copy, then zip the .ged file together with that folder.")
+	mediaHelp.Wrapping = fyne.TextWrapWord
+
 	content := container.NewVBox(
 		widget.NewLabelWithStyle("Export Options", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		widget.NewSeparator(),
 		exportType,
+		widget.NewSeparator(),
+		widget.NewLabelWithStyle("Photos, documents and videos", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		mediaChoice,
+		zipCheck,
+		mediaHelp,
 	)
 
 	dialog.ShowCustomConfirm("Export GEDCOM", "Export", "Cancel", content, func(ok bool) {
@@ -4794,19 +4845,32 @@ func showExportOptionsDialog(w fyne.Window, cfg *config.Config, dbPath string, g
 				return
 			}
 
+			opts := importer.ExportOptions{Media: importer.MediaLinked}
+			switch mediaChoice.Selected {
+			case mediaOptions[0]:
+				opts.Media = importer.MediaNone
+			case mediaOptions[2]:
+				opts.Media = importer.MediaCopied
+			}
+
+			opts.Zip = opts.Media == importer.MediaCopied && zipCheck.Checked
+
+			var report *importer.ExportReport
 			runWithProgress(w, "Exporting", "Exporting GEDCOM file...\nThis may take a moment for large databases.",
-				func() error {
+				func() (err error) {
 					if branchExport {
-						return importer.ExportBranch(path, getStore(), *currentPersonID)
+						report, err = importer.ExportBranch(path, getStore(), *currentPersonID, opts)
+					} else {
+						report, err = importer.Export(path, getStore(), opts)
 					}
-					return importer.Export(path, getStore())
+					return err
 				},
 				func(err error) {
 					if err != nil {
 						dialog.ShowError(err, w)
 						return
 					}
-					dialog.ShowInformation("Export", "Export completed successfully", w)
+					dialog.ShowInformation("Export", describeExport(report), w)
 				})
 		}, w)
 		fd.SetFileName("export.ged")
@@ -13921,4 +13985,135 @@ func max(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// describeExport summarises a finished GEDCOM export for the user.
+func describeExport(r *importer.ExportReport) string {
+	if r == nil {
+		return "Export completed successfully"
+	}
+	msg := fmt.Sprintf("Export completed successfully.\n\n%d people, %d families, %d life events,\n%d sources and %d citations written.",
+		r.People, r.Families, r.Events, r.Sources, r.Citations)
+	if r.MediaItems > 0 {
+		msg += fmt.Sprintf("\n%d photos and documents referenced.", r.MediaItems)
+	}
+	if r.MediaFolder != "" {
+		msg += fmt.Sprintf("\n\n%d media files were written to:\n%s", r.MediaFilesWritten, r.MediaFolder)
+	}
+	if r.ZipPath != "" {
+		size := ""
+		if st, err := os.Stat(r.ZipPath); err == nil {
+			size = fmt.Sprintf(" (%.1f MB)", float64(st.Size())/(1024*1024))
+		}
+		msg += "\n\nShareable zip file" + size + ":\n" + r.ZipPath
+	}
+	if len(r.MissingMedia) > 0 {
+		msg += fmt.Sprintf("\n\n⚠ %d media files could not be found on disk and were not copied:\n%s",
+			len(r.MissingMedia), listFirst(r.MissingMedia, 8))
+	}
+	return msg
+}
+
+// listFirst formats up to n items, one per line, with a count of any left over.
+func listFirst(items []string, n int) string {
+	var b strings.Builder
+	for i, it := range items {
+		if i == n {
+			fmt.Fprintf(&b, "...and %d more", len(items)-n)
+			break
+		}
+		b.WriteString("  • " + it + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// importNote carries extra detail from the last GEDCOM import to its completion message.
+var importNote atomic.Value // string
+
+// importGedcomWithNote imports a GEDCOM file and remembers what to tell the user
+// about media files that could not be found.
+func importGedcomWithNote(path string, s *store.Store) error {
+	rep, err := importer.ImportWithReport(path, s)
+	return rememberImport(rep, err, "GEDCOM file", "beside the GEDCOM file")
+}
+
+// importGrampsWithNote imports a Gramps database, looking for its photos in
+// mediaDir (if set) as well as the usual places.
+func importGrampsWithNote(path string, s *store.Store, mediaDir string) error {
+	rep, err := importer.ImportGrampsWithOptions(path, s, importer.GrampsOptions{MediaDir: mediaDir})
+	return rememberImport(rep, err, "Gramps database", "in the media folder saved in the database, beside the database, and in the folder you chose")
+}
+
+// rememberImport stores the text added to the import completion message.
+func rememberImport(rep *importer.ImportReport, err error, what, searched string) error {
+	if err != nil {
+		importNote.Store("")
+		return err
+	}
+	var note string
+	if rep.Events > 0 || rep.Media > 0 || rep.Sources > 0 {
+		note = fmt.Sprintf("\n\nAlso imported: %d life events, %d sources, %d citations, %d photos and documents.",
+			rep.Events, rep.Sources, rep.Citations, rep.Media)
+	}
+	if len(rep.MissingMedia) > 0 {
+		note += fmt.Sprintf("\n\n⚠ %d photos/documents named in the %s were not found, so were left out.\n"+
+			"They are looked for at their recorded path, then %s:\n%s",
+			len(rep.MissingMedia), what, searched, listFirst(rep.MissingMedia, 8))
+	}
+	importNote.Store(note)
+	return nil
+}
+
+// prepareGrampsImport is run once a Gramps database is chosen. It checks whether
+// the photos and documents the database refers to can be found on their own, and
+// only if some cannot does it ask where they are.
+func prepareGrampsImport(w fyne.Window) importPrepare {
+	return func(path string, next func(importerFn)) {
+		run := func(mediaDir string) {
+			next(func(p string, s *store.Store) error { return importGrampsWithNote(p, s, mediaDir) })
+		}
+		total, missing, err := importer.CheckGrampsMedia(path, importer.GrampsOptions{})
+		if err != nil || len(missing) == 0 {
+			run("") // no photos, or all found: nothing to ask
+			return
+		}
+		askGrampsMediaFolder(w, total, missing, run)
+	}
+}
+
+// askGrampsMediaFolder tells the user some photos were not found and lets them
+// point at the folder holding them. onChosen is called with the folder (or "" to
+// import without those photos); Cancel stops the import.
+func askGrampsMediaFolder(w fyne.Window, total int, missing []string, onChosen func(string)) {
+	info := widget.NewLabel(fmt.Sprintf("This Gramps database refers to %d photos and documents. "+
+		"%d of them could not be found automatically.\n\n"+
+		"Gramps keeps media in separate files, not inside its database. If you know where they are "+
+		"(for example the folder a Gramps package was unpacked into), choose that folder.\n\n"+
+		"Leave it empty to import without those photos.\n\nNot found:\n%s",
+		total, len(missing), listFirst(missing, 6)))
+	info.Wrapping = fyne.TextWrapWord
+
+	folder := widget.NewEntry()
+	folder.SetPlaceHolder("Folder with photos and documents")
+	browse := widget.NewButton("Browse...", func() {
+		dialog.ShowFolderOpen(func(u fyne.ListableURI, err error) {
+			if err == nil && u != nil {
+				folder.SetText(u.Path())
+			}
+		}, w)
+	})
+	content := container.NewVBox(info, container.NewBorder(nil, nil, nil, browse, folder))
+	d := dialog.NewCustomConfirm("Photos and Documents", "Import", "Cancel", content, func(ok bool) {
+		if ok {
+			onChosen(strings.TrimSpace(folder.Text))
+		}
+	}, w)
+	d.Resize(fyne.NewSize(540, d.MinSize().Height))
+	d.Show()
+}
+
+// takeImportNote returns, and clears, the note left by the last GEDCOM import.
+func takeImportNote() string {
+	note, _ := importNote.Swap("").(string)
+	return note
 }

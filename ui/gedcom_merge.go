@@ -456,8 +456,12 @@ func confirmAndApplyMerge(win fyne.Window, s *store.Store, parsed *importer.Pars
 				dialog.ShowError(err, win)
 				return
 			}
-			dialog.ShowInformation("Merge Complete",
-				fmt.Sprintf("%s\n\nBackup saved to:\n%s", result, backupPath), win)
+			msg := fmt.Sprintf("%s\n\nBackup saved to:\n%s", result, backupPath)
+			if len(result.MissingMedia) > 0 {
+				msg += fmt.Sprintf("\n\n⚠ %d photos/documents named in the file were not found, so were left out:\n%s",
+					len(result.MissingMedia), listFirst(result.MissingMedia, 8))
+			}
+			dialog.ShowInformation("Merge Complete", msg, win)
 			onSuccess()
 		})
 	}, win)

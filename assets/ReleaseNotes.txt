@@ -4,6 +4,59 @@ KrankyBear Genealogy - Release Notes
 - Gramps load time - around 8 seconds to load, then open recent, about 12-15 seconds before ready
 - PAF load time about 2 seconds until fully ready to use with most recent database open
 
+Version 1.10.0 - December 15, 2026
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GEDCOM Export Now Carries the Whole Story: Life Events, Sources, Photos
+
+• GEDCOM Export Includes Life Events, Sources, Citations and Alternate Names
+  - Residences, occupations, immigration, burials and your own event types are
+    written with their dates, places and notes (date ranges are kept too)
+  - Sources are written with author, publication, repository, call number and
+    notes, and every citation keeps its page, transcription, confidence and notes
+  - Maiden, married and nickname alternate names are written
+  - Multi-line and very long notes are written correctly, with blank lines kept
+
+• Photos, Documents and Videos in GEDCOM Export
+  - Choose in the Export dialog: leave media out, link to the files where they
+    are (full paths), or copy them into a folder beside the .ged file with
+    relative paths, so the file and folder can be zipped and moved together
+  - Photos stored inside the database are always written to that folder
+  - The result window lists anything that could not be found on disk
+  - With the Copy option, tick "Also create a single .zip file" to get one
+    file holding the GEDCOM file and its media folder, ready to email or share
+
+• GEDCOM Import and Merge Read Life Events and Photos
+  - Life events (residence, occupation, burial, baptism and more), sources and
+    photos or documents (OBJE) are now imported instead of being dropped
+  - Photos are found at their recorded path, then beside the GEDCOM file, and
+    Windows paths from other computers (Gramps, PAF) are matched by file name
+  - Files that cannot be found are listed rather than failing the import
+  - Merging the same file twice adds nothing twice
+
+• Gramps Import Brings Across Much More - and Fixes Several Problems
+  - Now imported: life events (residence, burial, baptism, census and more),
+    sources with their repositories, citations (page and confidence), alternate
+    names, nicknames and divorces
+  - Photos and documents are now attached to people (they were only listed as
+    text in the notes). Gramps keeps media in separate files, so the import
+    first looks in the media folder saved in the Gramps database, the database's
+    own folder and the folder above it, and only asks where the photos are if
+    some cannot be found (leave it empty to import without them)
+  - Fixed: dates are now read correctly (they were read in the wrong order, so
+    full dates came out garbled and year-only dates were lost) and are written
+    like GEDCOM dates, e.g. 3 DEC 1931, ABT 1850, BET 1899 AND 1905
+  - Fixed: marriage dates and places were never imported
+  - Fixed: notes were not imported from current Gramps versions
+  - Fixed: gender was stored as Male/Female instead of M/F, so pedigree,
+    descendant views and search did not recognise it
+  - Fixed: places that only store the town now import with their full name
+  - Re-import an existing Gramps database into a new database to benefit
+
+• "Create New Database and Import" Now Asks for the New Database First
+  - Applies to GEDCOM, GenoPro and Gramps imports: step 1 names the new
+    database, step 2 chooses the file to import. Cancelling leaves no empty
+    database file behind
+
 Version 1.9.2 - December 10, 2026
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Share the Map Animation as a GIF + Missing-Place Notice on the Map
