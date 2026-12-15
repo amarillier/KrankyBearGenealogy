@@ -1229,8 +1229,8 @@ long-running operations and eliminating N+1 query patterns in the two full-datab
 
 **Next up (planned, in priority order)**
 1. 🔶 **GEDCOM media and life events (OBJE)** (v1.10.0): export now writes life events, sources, citations, alternate names and media (none / linked by full path / copied beside the file with relative paths); import and merge read life events, sources and OBJE media. The Gramps database import was extended the same way and several bugs fixed (dates, marriages, notes, gender). Round trip and the Gramps example database are tested; **still to test GEDCOM files exported from real Gramps (Windows)**
-2. ⏳ **Persistent map tile cache on disk**: instant redraw on maximise and reopen, and previously viewed areas work offline
-3. ⏳ **Animate all people coloured by family branch**: colour paths by surname/branch in the All People and Descendants views
+2. ✅ **Persistent map tile cache on disk** (v1.10.0): `ui/map_tile_store.go`, one disk-backed tile source shared by the map and the PNG/PDF/GIF exports. Tiles saved under the OS cache folder, re-checked after 7 days with conditional requests, still shown offline, trimmed to 500 MB; "Cache" button in the map shows size and clears it
+3. ✅ **Animate all people coloured by family branch**: colour pins and paths by descent from chosen ancestors (handles cousin marriages), with a colour key on GIF/PNG exports
 
 **Optional / low priority**
 - ⏳ **HEVC/H.265 video thumbnails** (iPhone "High Efficiency" mode). H.264 thumbnails are done; HEVC would need a pure-Go HEVC decoder (e.g. `gen2brain/h265`). Not vital: only if the effort proves small

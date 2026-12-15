@@ -1230,6 +1230,9 @@ func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string
 	// Setup system tray and menus (if supported)
 	setupMenus(a, w, cfg, newDatabaseBtn, openDatabaseBtn, backupBtn, restoreBtn, importBtn, importGenoProBtn, importGrampsBtn, exportBtn, dataQualityBtn, livingStatusBtn, conflictsBtn, duplicatesBtn, descendantBtn, ancestorBtn, familyGroupBtn, timelineBtn, settingsBtn, getStore, navigateToPerson, refreshAll, func() int64 { return currentPersonID }, reloadWithDatabase, showPasswordDialog)
 
+	// Dropping a database file on the window opens it
+	setupFileDrop(w, getStore, reloadWithDatabase)
+
 	// Statistics dashboard button (for keyboard shortcut)
 	statsBtn := widget.NewButton("Statistics", func() {
 		showStatisticsDashboard(w, getStore())
@@ -1237,7 +1240,7 @@ func runMain(a fyne.App, s *store.Store, cfgInterface interface{}, dbPath string
 
 	// Setup keyboard shortcuts
 	setupKeyboardShortcuts(a, w, cfg, tabs, searchEntry, addPersonBtn, deletePersonBtn, focusPersonBtn,
-		settingsBtn, dataQualityBtn, reportsBtn, statsBtn, openDatabaseBtn, backupBtn, mediaLibraryBtn, bookmarkBtn, editPerson, &currentPersonID, getStore, navigateToPerson, refreshAll)
+		settingsBtn, dataQualityBtn, reportsBtn, statsBtn, openDatabaseBtn, backupBtn, mediaLibraryBtn, bookmarkBtn, editPerson, &currentPersonID, getStore, navigateToPerson, refreshAll, reloadWithDatabase)
 
 	// Note: Cmd+Z keyboard shortcuts are challenging in Fyne when text widgets have focus
 	// The menu shortcuts show in UI but don't always trigger
@@ -1363,7 +1366,11 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 		showPasswordDialog()
 	})
 	maintenance := fyne.NewMenuItem("Database Maintenance...", func() {
-		showDatabaseMaintenanceDialog(w, getStore())
+		showDatabaseMaintenanceDialog(w, getStore(), cfg, reloadWithDatabase)
+	})
+	// Opens the same window, on its Info & Statistics tab, under a name people look for
+	databaseInfo := fyne.NewMenuItem("Database Info...", func() {
+		showDatabaseMaintenanceDialog(w, getStore(), cfg, reloadWithDatabase)
 	})
 	importGED := fyne.NewMenuItem("Import GEDCOM...", func() {
 		importBtn.OnTapped()
@@ -1675,7 +1682,7 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 	fileSubMenu := fyne.NewMenu("File",
 		newDB, openDB, recentFiles, clearRecent,
 		fyne.NewMenuItemSeparator(),
-		backup, restore, maintenance, databasePassword,
+		databaseInfo, backup, restore, maintenance, databasePassword,
 		fyne.NewMenuItemSeparator(),
 		importGED, mergeGED, importGNO, importGramps,
 		fyne.NewMenuItemSeparator(),
@@ -1811,7 +1818,7 @@ func setupMenus(a fyne.App, w fyne.Window, cfg *config.Config, newDBBtn, openDBB
 
 	// Setup main menu bar (for window menu bar with submenus)
 	fileMenu := fyne.NewMenu("File", newDB, openDB, recentFiles, clearRecent, fyne.NewMenuItemSeparator(),
-		backup, restore, maintenance, databasePassword, fyne.NewMenuItemSeparator(),
+		databaseInfo, backup, restore, maintenance, databasePassword, fyne.NewMenuItemSeparator(),
 		importGED, mergeGED, importGNO, importGramps, exportGED, fyne.NewMenuItemSeparator(),
 		show, hideAll, fyne.NewMenuItemSeparator(), quit)
 	mediaMenu := fyne.NewMenu("Media", mediaLibraryMenuItem, addMediaMenuItem, batchPhotoImportMenuItem, photoTimelineMenuItem, fyne.NewMenuItemSeparator(), sourcesLibraryMenuItem, researchLogMenuItem)
@@ -2122,8 +2129,11 @@ func showFilePopupMenu(w fyne.Window, cfg *config.Config, dbPath string, getStor
 	items = append(items, fyne.NewMenuItem("Database Password", func() {
 		showPasswordDialog()
 	}))
+	items = append(items, fyne.NewMenuItem("Database Info", func() {
+		showDatabaseMaintenanceDialog(w, getStore(), cfg, reloadWithDatabase)
+	}))
 	items = append(items, fyne.NewMenuItem("Database Maintenance", func() {
-		showDatabaseMaintenanceDialog(w, getStore())
+		showDatabaseMaintenanceDialog(w, getStore(), cfg, reloadWithDatabase)
 	}))
 	items = append(items, fyne.NewMenuItem("Restore Database", func() {
 		showRestoreDialog(w, dbPath, reloadWithDatabase)
@@ -2329,7 +2339,7 @@ func showHelpPopupMenu(w fyne.Window, cfg *config.Config, reloadWithDatabase fun
 // setupKeyboardShortcuts registers keyboard shortcuts for common actions
 func setupKeyboardShortcuts(a fyne.App, w fyne.Window, cfg *config.Config, tabs *container.AppTabs, searchEntry *widget.Entry,
 	addPersonBtn, deletePersonBtn, focusPersonBtn, settingsBtn, dataQualityBtn, reportsBtn, statsBtn, openDatabaseBtn, backupBtn, mediaLibraryBtn, bookmarkBtn *widget.Button,
-	editPerson func(int64), currentPersonID *int64, getStore func() *store.Store, navigateToPerson func(int64), refreshAll func()) {
+	editPerson func(int64), currentPersonID *int64, getStore func() *store.Store, navigateToPerson func(int64), refreshAll func(), reloadWithDatabase func(string, ...bool)) {
 
 	// Helper to register both Cmd (Mac) and Ctrl (Win/Linux) shortcuts
 	addShortcut := func(key fyne.KeyName, handler func()) {
@@ -2424,7 +2434,7 @@ func setupKeyboardShortcuts(a fyne.App, w fyne.Window, cfg *config.Config, tabs 
 
 	// Database Maintenance
 	addShortcut(config.StringToKeyName(cfg.GetShortcut("DatabaseMaintenance")), func() {
-		showDatabaseMaintenanceDialog(w, getStore())
+		showDatabaseMaintenanceDialog(w, getStore(), cfg, reloadWithDatabase)
 	})
 
 	// Advanced Search (Shift+F) - needs special handling
@@ -4664,9 +4674,9 @@ func showLoadDemoDialog(w fyne.Window, cfg *config.Config, reloadWithDatabase fu
 			"  • Preferred names and nicknames\n" +
 			"  • International locations (USA + Latvia)\n" +
 			"  • Example data quality issues\n\n" +
-			"📍 Focus Person: Michael Harrison\n" +
-			"   Browse his marriages and explore his\n" +
-			"   children's families for surprises!\n\n" +
+			"📍 Focus Person: Stanley Yelnats IV\n" +
+			"   His parents are second cousins - try the map's\n" +
+			"   Color by Branch to see his two family lines!\n\n" +
 			"This will help you explore all the features\n" +
 			"of KrankyBear Genealogy!\n\n" +
 			"Click OK to choose where to save the demo database.")
@@ -4721,7 +4731,7 @@ func showLoadDemoDialog(w fyne.Window, cfg *config.Config, reloadWithDatabase fu
 			// Close the demo database
 			demoStore.Close()
 
-			// Set Michael Harrison as the focus person for this database
+			// Set the demo's suggested focus person (Stanley Yelnats IV) for this database
 			cfg.SetFocusUserForDatabase(demoDestPath, focusPersonID)
 			cfg.OpenWithFocusUser = true
 			cfg.Save()
@@ -4735,9 +4745,9 @@ func showLoadDemoDialog(w fyne.Window, cfg *config.Config, reloadWithDatabase fu
 					"📍 Location: %s\n\n"+
 					"👋 Welcome! This database contains 50+ people across\n"+
 					"   5-6 generations with international locations.\n\n"+
-					"👤 Focus Person: Michael Harrison\n"+
-					"   (Notice he has 2 marriages!)\n"+
-					"   Explore his children's spouses for interesting discoveries...\n\n"+
+					"👤 Focus Person: Stanley Yelnats IV\n"+
+					"   His parents are second cousins, so he descends from\n"+
+					"   Elya Yelnats along two family lines.\n\n"+
 					"📷 Note: Media files are not included in this generated demo.\n"+
 					"   To get the full demo with photos & documents, download\n"+
 					"   demo.db from the GitHub repository.\n\n"+
@@ -4746,7 +4756,7 @@ func showLoadDemoDialog(w fyne.Window, cfg *config.Config, reloadWithDatabase fu
 					"  • Try Reports → Data Quality Report\n"+
 					"  • Check Reports → Conflicts Report\n"+
 					"  • Use Reports → Statistics Dashboard\n"+
-					"  • Press G to return to Michael Harrison\n"+
+					"  • Press G to return to Stanley Yelnats IV\n"+
 					"  • Use Add Media to attach your own photos\n"+
 					"  • Try Map View → Descendants of Elya Yelnats, drag the\n"+
 					"    Timeline slider to watch his 1875 emigration story\n"+

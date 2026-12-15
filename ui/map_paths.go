@@ -127,6 +127,13 @@ type pathLeg struct {
 // latitude/longitude to pixels. It is shared by the on-screen map and the GIF
 // export so both draw identical journeys.
 func buildPathLegs(markers []*MapMarker, year int, project func(lat, lng float64) (float64, float64)) []pathLeg {
+	return buildPathLegsColoured(markers, year, project, nil)
+}
+
+// buildPathLegsColoured is buildPathLegs with an optional per-person colour (for
+// branch colouring). When colourOf is nil, or declines a person, the default
+// living/deceased colours are used.
+func buildPathLegsColoured(markers []*MapMarker, year int, project func(lat, lng float64) (float64, float64), colourOf func(personID int64) (color.RGBA, bool)) []pathLeg {
 	var legs []pathLeg
 	for _, person := range groupByPerson(markers) {
 		path := chronologicalPath(person)
@@ -139,6 +146,12 @@ func buildPathLegs(markers []*MapMarker, year int, project func(lat, lng float64
 		for _, m := range path {
 			if m.Type == MarkerCurrentAddress {
 				col = color.RGBA{R: 50, G: 200, B: 50, A: 200}
+			}
+		}
+		if colourOf != nil {
+			if c, ok := colourOf(path[0].PersonID); ok {
+				col = c
+				col.A = 220
 			}
 		}
 

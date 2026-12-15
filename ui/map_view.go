@@ -7,9 +7,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
-	"io"
 	"math"
-	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -52,6 +50,7 @@ type MapView struct {
 	filterEndYear     int
 	filterLiving      string // "all", "living", "deceased"
 	colorByGeneration bool
+	branches          *branchSet // colour by descent from chosen ancestors; nil when off
 
 	// Marker filtering
 	showBirths    bool
@@ -104,6 +103,7 @@ type MapView struct {
 	endYearEntry       *widget.Entry
 	livingSelect       *widget.Select
 	generationCheck    *widget.Check
+	branchLegend       *fyne.Container
 	timelineSlider     *widget.Slider
 	timelineLabel      *widget.Label
 	playBtn            *widget.Button
@@ -428,6 +428,13 @@ func (mv *MapView) buildControlPanel() {
 		mv.markerStatsLabel,
 	)
 
+	// Branch colouring: choose ancestors; the key shows each branch's colour.
+	mv.branchLegend = container.NewHBox()
+	mv.updateBranchLegend()
+	branchBtn := widget.NewButton("Branches...", func() { mv.showBranchDialog() })
+	branchRow := container.NewBorder(nil, nil, container.NewHBox(widget.NewLabel("Color by:"), branchBtn), nil,
+		container.NewHScroll(mv.branchLegend))
+
 	// Filter controls in a grid for proper spacing and wider fields
 	filterRow := container.NewGridWithColumns(8,
 		widget.NewLabel("Surname:"),
@@ -493,6 +500,12 @@ func (mv *MapView) buildControlPanel() {
 	})
 	exportBtn.Importance = widget.LowImportance
 
+	// Map cache button
+	cacheBtn := widget.NewButtonWithIcon("Cache", theme.StorageIcon(), func() {
+		mv.showTileCacheDialog()
+	})
+	cacheBtn.Importance = widget.LowImportance
+
 	// Help button
 	helpBtn := widget.NewButtonWithIcon("Help", theme.HelpIcon(), func() {
 		mv.showHelp()
@@ -515,12 +528,12 @@ func (mv *MapView) buildControlPanel() {
 	row1 := container.NewBorder(
 		nil, nil,
 		nil,
-		container.NewHBox(exportBtn, helpBtn, closeBtn),
+		container.NewHBox(exportBtn, cacheBtn, helpBtn, closeBtn),
 		container.NewHScroll(container.NewHBox(zoomControls, widget.NewSeparator(), filterControls)),
 	)
 	
 	// Row 2: View mode selection
-	row2 := container.NewHScroll(viewModeRow)
+	row2 := container.NewVBox(container.NewHScroll(viewModeRow), branchRow)
 	
 	// Row 3: Filters
 	row3 := container.NewBorder(
@@ -1053,13 +1066,19 @@ func (mv *MapView) renderTileGridWithMarkers(tiles []MapTile, tileImages map[str
 		// measure point at its exact coordinates instead of opening its
 		// popup - otherwise there'd be no way to measure to/from a pin
 		// without clicking just off it.
-		markerWidget := CreateMarkerWidget(m, func() {
+		onTap := func() {
 			if mv.measureMode {
 				mv.registerMeasurePoint(m.Latitude, m.Longitude)
 				return
 			}
 			mv.showMarkerPopup(m)
-		}, mv.colorByGeneration)
+		}
+		var markerWidget fyne.CanvasObject
+		if mv.branches.Active() {
+			markerWidget = CreateBranchMarkerWidget(mv.branches.ColourFor(m.PersonID), onTap)
+		} else {
+			markerWidget = CreateMarkerWidget(m, onTap, mv.colorByGeneration)
+		}
 		
 		// Position marker
 		markerWidget.Resize(fyne.NewSize(20, 20))
@@ -1435,6 +1454,16 @@ func (mv *MapView) showHelp() {
   • View: Person / All People / Descendants / Ancestors
   • Surname, year range, and living-status filters
 
+🎨 Color by Branch:
+  • "Branches..." colors pins and journeys by which chosen ancestor each
+    person descends from - useful when most people share one surname
+  • Pick presets (parents, grandparents, great-grandparents) or search
+    the focus person's ancestors by name; up to 8 branches
+  • Someone descending from several chosen ancestors (cousins who
+    married) is shown in black; people from none (married in) in grey
+  • A color key appears under the view controls, and is stamped on
+    exported GIFs and PNGs
+
 ⏳ Timeline Slider:
   • Drag to a year to show only events on or before that year -
     a time-lapse of the family's geographic footprint
@@ -1450,6 +1479,12 @@ func (mv *MapView) showHelp() {
     animation (with your filters, heat map and paths) as a GIF to share
   • The GIF shows exactly what is visible: zoom and position the map
     first so every event you want is in view, then export
+
+💾 Map Cache:
+  • Map tiles are saved on this computer the first time they are shown,
+    so the map redraws instantly, exports reuse them, and areas you have
+    already viewed still work offline. The Cache button shows the size and
+    can clear it
 
 ⚠ Places Not on the Map:
   • If a button appears at the bottom right, some events in this view
@@ -1689,7 +1724,7 @@ func (mv *MapView) drawMigrationPaths(markers []*MapMarker, minX, minY int, grid
 		pathObjects = append(pathObjects, line)
 	}
 
-	for _, leg := range buildPathLegs(markers, mv.timelineYear, project) {
+	for _, leg := range buildPathLegsColoured(markers, mv.timelineYear, project, mv.branches.colourFn()) {
 		cx0, cy0, cx1, cy1, ok := clipLine(leg.X0, leg.Y0, leg.X1, leg.Y1, float64(vw), float64(vh))
 		if !ok {
 			continue
@@ -2051,37 +2086,19 @@ func (mv *MapView) captureMapToFile(writer interface{ Write([]byte) (int, error)
 	
 	// Draw markers on top
 	mv.drawExportMarkers(img, minX, minY, tileSize)
+	drawBranchLegend(img, mv.branches.Legend())
 	
 	// Encode as PNG
 	return png.Encode(writer, img)
 }
 
-// downloadRawTile downloads a tile and returns it as image.Image.
+// downloadRawTile returns a map tile as an image, from the disk cache when it has
+// one and otherwise by downloading (and saving) it.
 func (mv *MapView) downloadRawTile(x, y, zoom int) (image.Image, error) {
-	tileURL := GetTileURL(x, y, zoom)
-	req, err := http.NewRequest("GET", tileURL, nil)
+	data, err := sharedTileStore().Get(x, y, zoom)
 	if err != nil {
 		return nil, err
 	}
-	
-	req.Header.Set("User-Agent", "KrankyBearGenealogy/1.8.0 (Genealogy Research Tool)")
-	
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tile server returned status %d", resp.StatusCode)
-	}
-	
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	
 	img, _, err := image.Decode(bytes.NewReader(data))
 	return img, err
 }
@@ -2095,6 +2112,9 @@ func (mv *MapView) drawExportPaths(img *image.RGBA, minX, minY, tileSize int) {
 			if m.Type == MarkerCurrentAddress {
 				lineColor = color.RGBA{R: 50, G: 200, B: 50, A: 255} // Green for living
 			}
+		}
+		if len(path) > 0 && mv.branches.Active() {
+			lineColor = mv.branches.ColourFor(path[0].PersonID)
 		}
 		for i := 0; i+1 < len(path); i++ {
 			a, b := path[i], path[i+1]
@@ -2130,6 +2150,9 @@ func (mv *MapView) drawExportMarkers(img *image.RGBA, minX, minY, tileSize int) 
 		// Draw marker
 		markerRadius := 8
 		markerColor := getMapMarkerColor(marker.Type)
+		if mv.branches.Active() {
+			markerColor = mv.branches.ColourFor(marker.PersonID)
+		}
 		drawMapFilledCircle(img, markerX, markerY, markerRadius, markerColor)
 		
 		// Draw border
@@ -2354,4 +2377,47 @@ func saveMapWindowSize(win fyne.Window) {
 	prefs := fyne.CurrentApp().Preferences()
 	prefs.SetInt(mapWindowWidthPref, int(size.Width))
 	prefs.SetInt(mapWindowHeightPref, int(size.Height))
+}
+
+// showTileCacheDialog shows how much map data is saved on this computer and lets
+// the user clear it.
+func (mv *MapView) showTileCacheDialog() {
+	tiles := sharedTileStore()
+
+	status := widget.NewLabelWithStyle("Counting saved tiles...", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	where := widget.NewLabel("Saved in:\n" + tiles.dir)
+	where.Wrapping = fyne.TextWrapBreak
+	info := widget.NewLabel("Map tiles are saved the first time they are shown, so the map redraws instantly, " +
+		"exports reuse them, and areas you have already viewed still work without an internet connection.\n\n" +
+		fmt.Sprintf("Saved tiles are re-checked after %d days. The cache is kept under %s by removing the oldest tiles. "+
+			"It is safe to clear: tiles are simply downloaded again when needed.",
+			int(tileMaxAge.Hours()/24), formatBytes(tileMaxBytes)))
+	info.Wrapping = fyne.TextWrapWord
+
+	refresh := func() {
+		go func() {
+			n, size := tiles.Stats()
+			fyne.Do(func() {
+				status.SetText(fmt.Sprintf("%d tiles saved, using %s", n, formatBytes(size)))
+			})
+		}()
+	}
+	clearBtn := widget.NewButton("Clear Saved Tiles", func() {
+		dialog.ShowConfirm("Clear Map Cache", "Delete all saved map tiles?\n\nThey will be downloaded again as needed.", func(ok bool) {
+			if !ok {
+				return
+			}
+			if err := tiles.Clear(); err != nil {
+				dialog.ShowError(fmt.Errorf("could not clear the map cache: %w", err), mv.window)
+				return
+			}
+			mv.tileDownloader.ClearCache()
+			refresh()
+		}, mv.window)
+	})
+
+	d := dialog.NewCustom("Map Cache", "Close", container.NewVBox(status, where, widget.NewSeparator(), info, clearBtn), mv.window)
+	d.Resize(fyne.NewSize(480, d.MinSize().Height))
+	d.Show()
+	refresh()
 }

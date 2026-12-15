@@ -52,6 +52,58 @@ GEDCOM Export Now Carries the Whole Story: Life Events, Sources, Photos
   - Fixed: places that only store the town now import with their full name
   - Re-import an existing Gramps database into a new database to benefit
 
+• Map Tiles Are Now Saved on Your Computer
+  - The map no longer downloads the same tiles every time: once shown, a tile
+    is kept, so reopening the map, resizing it and exporting a PNG, PDF or
+    animated GIF are much faster and send far fewer requests to OpenStreetMap
+  - Areas you have already viewed still work with no internet connection
+  - Saved tiles are re-checked after 7 days, and the cache is kept under 500 MB
+    by removing the oldest tiles
+  - New "Cache" button in the map shows how much is saved and can clear it
+
+• Map: Color Pins and Journeys by Family Branch
+  - New "Color by: Branches..." choose ancestors (presets for parents,
+    grandparents, great-grandparents, or search by name) and everyone is
+    colored by which of them they descend from, in any view
+  - Descending from several chosen ancestors (cousins who married) shows in
+    black, so those links stand out; people married in show in grey
+  - A color key shows each branch and its size, and is stamped on the
+    animated GIF and PNG exports
+
+• Richer Demo Database
+  - The generated demo now has life events (immigration, occupations, military
+    service, education) so the map's journeys and timeline animation have
+    something to show, plus extra marriages and a second-cousin marriage
+  - Stanley Yelnats IV is now the suggested focus person: his parents are
+    second cousins, so Color by Branch shows him descending from Elya Yelnats
+    along two family lines
+  - Map places are included, so the demo's map works immediately and offline
+
+• New File → Database Info... to Tell Your Database Copies Apart
+  - Shows the database's name and full path, size, when the file was last saved,
+    whether it is password protected, and the focus person
+  - Counts people, relationships, life events, media, sources and citations
+  - Shows when any record was last changed and when the newest life event was
+    added, so the latest copy is easy to spot
+  - "Copy File Path" copies the full path; it is the same window as Database
+    Maintenance, which is now named Database Info & Maintenance
+  - New "Compare Databases" tab lists the open database and your recent ones
+    side by side (size, people, life events, media, last change, focus person),
+    shows how each differs from the open one, stars the most recently changed,
+    and can open any of them. Other databases are only read, never changed
+  - Drag the edge of a column heading to widen it and read a long folder name
+    or full date; the headings stay in view while the rows scroll
+  - "Remove Missing from Recent" clears, in one click, the recent databases whose
+    files you have deleted or moved (it lists them first; no files are touched)
+
+• Drag and Drop a Database to Open It
+  - Drop a KrankyBear .db file from Finder or Explorer onto the main window to
+    open it. The file is checked first: a Gramps database is not opened (it
+    points you to File → Import Gramps), and dropping a GEDCOM, GenoPro or zip
+    file tells you which import to use
+  - Compare Databases columns now size to their text, so folder names and the
+    focus person are no longer cut short when there is room
+
 • "Create New Database and Import" Now Asks for the New Database First
   - Applies to GEDCOM, GenoPro and Gramps imports: step 1 names the new
     database, step 2 chooses the file to import. Cancelling leaves no empty

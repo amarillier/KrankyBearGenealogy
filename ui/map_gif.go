@@ -43,6 +43,7 @@ type gifJob struct {
 	Markers      []*MapMarker // already filtered by event type, every year
 	ShowHeat     bool
 	ShowPaths    bool
+	Branches     *branchSet // colour pins and journeys by branch; nil when off
 	Years        []int
 	Base         *image.RGBA // map tiles only
 }
@@ -115,7 +116,7 @@ func (j *gifJob) renderFrame(year int) *image.RGBA {
 	}
 
 	if j.ShowPaths {
-		for _, leg := range buildPathLegs(j.Markers, year, j.project) {
+		for _, leg := range buildPathLegsColoured(j.Markers, year, j.project, j.Branches.colourFn()) {
 			leg.Col.A = 255 // drawMapLine writes pixels directly, so use a plain opaque colour
 			drawMapLine(img, round(leg.X0), round(leg.Y0), round(leg.X1), round(leg.Y1), leg.Col)
 			if leg.Arrow {
@@ -129,7 +130,11 @@ func (j *gifJob) renderFrame(year int) *image.RGBA {
 	border := color.RGBA{A: 255}
 	for _, m := range visible {
 		x, y := j.project(m.Latitude, m.Longitude)
-		drawMapFilledCircle(img, round(x), round(y), 7, getMapMarkerColor(m.Type))
+		pin := getMapMarkerColor(m.Type)
+		if j.Branches.Active() {
+			pin = j.Branches.ColourFor(m.PersonID)
+		}
+		drawMapFilledCircle(img, round(x), round(y), 7, pin)
 		drawMapCircle(img, round(x), round(y), 7, border)
 	}
 
@@ -145,6 +150,7 @@ func (j *gifJob) outputFrame(frame *image.RGBA, year int) *image.RGBA {
 		xdraw.CatmullRom.Scale(out, out.Bounds(), frame, frame.Bounds(), xdraw.Src, nil)
 	}
 	drawYearLabel(out, strconv.Itoa(year))
+	drawBranchLegend(out, j.Branches.Legend())
 	return out
 }
 
@@ -434,6 +440,7 @@ func (mv *MapView) exportMapAsGIF() {
 		Markers:   mv.filterMarkersAt(false),
 		ShowHeat:  mv.showHeat,
 		ShowPaths: mv.showPaths,
+		Branches:  mv.branches,
 		Years:     gifYears(mv.timelineMinYear, mv.timelineMaxYear, gifMaxFrames),
 	}
 	// Render everything that is visible, then scale down to fit the size caps,

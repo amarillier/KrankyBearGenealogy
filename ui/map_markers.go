@@ -124,6 +124,15 @@ func CreateMarkerWidget(marker *MapMarker, onClick func(), useGenerationColor bo
 	return tappable
 }
 
+// CreateBranchMarkerWidget creates a clickable pin coloured by family branch.
+func CreateBranchMarkerWidget(col color.Color, onClick func()) fyne.CanvasObject {
+	circle := canvas.NewCircle(col)
+	circle.StrokeColor = color.Black
+	circle.StrokeWidth = 1.5
+	circle.Resize(fyne.NewSize(20, 20))
+	return NewTappableContainer(circle, onClick, nil)
+}
+
 // GetMarkersForPerson fetches all life event markers for a person.
 func GetMarkersForPerson(s *store.Store, personID int64) ([]*MapMarker, error) {
 	person, err := s.GetPersonByID(personID)

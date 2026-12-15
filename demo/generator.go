@@ -245,8 +245,15 @@ func GenerateDemoData(s *store.Store) (int64, error) {
 	patricia.Notes = "Teacher at San Antonio Elementary School for 35 years. Beloved by generations of students."
 	s.UpdatePerson(patricia)
 
-	// Return Michael Harrison's ID as the suggested focus person (he has two marriages, showcasing that feature)
-	return michael.ID, nil
+	// Life events, a second-cousin marriage and extra marriages, and the map
+	// places, so the map's journeys, animation and branch colours have something to show.
+	if _, err := AddDemoExtras(s); err != nil {
+		return 0, err
+	}
+
+	// Stanley Yelnats IV is the suggested focus person: he descends from Elya
+	// Yelnats along two branches, which "Color by Branch" on the map shows.
+	return stanley4.ID, nil
 }
 
 func createPerson(s *store.Store, given, surname, gender, birthDate, birthPlace, deathDate, deathPlace string, isLiving bool, address string) *store.Person {
@@ -305,14 +312,17 @@ func GetDemoStats() string {
 	return `The Harrison Family Demo Database contains:
 
 📊 Demographics:
-  • 50+ people across 5-6 generations (1850s-2020s)
+  • 55+ people across 5-6 generations (1850s-2020s)
+  • Life events (immigration, occupations, military service, education) that
+    make map journeys and the timeline animation worth watching
   • Geographic diversity: USA (TX, CO, WA, CA, GA, AZ, OR, MA, IL, PA, NY) + Latvia
   • Living people with modern contact information
   • 🎭 Easter egg: Stanley Yelnats family line from "Holes"!
 
-👤 Focus Person: Michael Harrison
+👤 Focus Person: Stanley Yelnats IV
   • Set as the default focus person to showcase this feature
-  • Has 2 marriages (divorced first, remarried)
+  • His parents are second cousins, so he descends from Elya Yelnats
+    along two branches (try Map View → Color by Branch)
   • Press 'G' to return to focus person at any time
 
 📷 Media Included:

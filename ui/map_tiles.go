@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -80,32 +79,12 @@ func (td *TileDownloader) GetTile(x, y, zoom int) (*canvas.Image, error) {
 		return tile, nil
 	}
 	
-	// Download tile
-	tileURL := GetTileURL(x, y, zoom)
-	req, err := http.NewRequest("GET", tileURL, nil)
+	// Saved copy if there is a fresh one, otherwise download (and save) it
+	data, err := sharedTileStore().Get(x, y, zoom)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
-	
-	// Set User-Agent (OSM tile usage policy)
-	req.Header.Set("User-Agent", "KrankyBearGenealogy/1.5.0 (Genealogy Research Tool)")
-	
-	resp, err := td.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("download tile: %w", err)
-	}
-	defer resp.Body.Close()
-	
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tile server returned status %d", resp.StatusCode)
-	}
-	
-	// Read image data
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read tile data: %w", err)
-	}
-	
+
 	// Decode image
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

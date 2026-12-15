@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,13 @@ type DatabaseStats struct {
 	BrokenRelationships int
 	UnusedSources     int
 	LastVacuumed      time.Time
+
+	// What identifies one copy of a database among several
+	Path           string    // full path of the database file
+	FileModified   time.Time // when the file was last written
+	TotalEvents    int       // life events across all people
+	LastChange     time.Time // most recent change to any record (zero if unknown)
+	LastEventAdded time.Time // when the newest life event was added (zero if none)
 }
 
 // MaintenanceReport contains the results of a maintenance operation
@@ -51,23 +59,18 @@ func (s *Store) GetDatabasePath() (string, error) {
 func (s *Store) GetDatabaseStats() (*DatabaseStats, error) {
 	stats := &DatabaseStats{}
 	
-	// Get database file path and size
-	rows, err := s.DB.Query("PRAGMA database_list")
-	if err == nil {
-		defer rows.Close()
-		if rows.Next() {
-			var seq int
-			var name string
-			var dbPath string
-			if err := rows.Scan(&seq, &name, &dbPath); err == nil {
-				if fileInfo, err := os.Stat(dbPath); err == nil {
-					stats.FileSizeBytes = fileInfo.Size()
-					stats.FileSizeMB = float64(fileInfo.Size()) / (1024 * 1024)
-				}
-			}
+	// Get database file path and size. The path is read and the query closed before
+	// any other query runs, so this also works on a single-connection database.
+	if dbPath, err := s.databaseFilePath(); err == nil {
+		stats.Path = dbPath
+		if fileInfo, err := os.Stat(dbPath); err == nil {
+			stats.FileSizeBytes = fileInfo.Size()
+			stats.FileSizeMB = float64(fileInfo.Size()) / (1024 * 1024)
+			stats.FileModified = fileInfo.ModTime()
 		}
 	}
-	
+	var err error
+
 	// Count people
 	err = s.DB.QueryRow("SELECT COUNT(*) FROM persons").Scan(&stats.TotalPeople)
 	if err != nil {
@@ -110,6 +113,21 @@ func (s *Store) GetDatabaseStats() (*DatabaseStats, error) {
 		stats.TotalTodos = 0 // Table might not exist in older versions
 	}
 	
+	// Life events, and when records were last changed
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM events").Scan(&stats.TotalEvents); err != nil {
+		stats.TotalEvents = 0
+	}
+	stats.LastEventAdded = s.latestTime("events", "created_at")
+	for _, src := range [][2]string{
+		{"persons", "updated_at"}, {"sources", "updated_at"}, {"citations", "updated_at"},
+		{"media", "updated_at"}, {"events", "created_at"}, {"relationships", "created_at"},
+		{"audit_log", "timestamp"},
+	} {
+		if t := s.latestTime(src[0], src[1]); t.After(stats.LastChange) {
+			stats.LastChange = t
+		}
+	}
+
 	// Count orphaned media (media not linked to any person)
 	err = s.DB.QueryRow(`
 		SELECT COUNT(*) FROM media 
@@ -463,4 +481,68 @@ func (s *Store) GetUnusedSources() ([]Source, error) {
 	}
 	
 	return sources, nil
+}
+
+// latestTime returns the newest value of a date/time column, or the zero time when
+// the table or column is missing or empty.
+func (s *Store) latestTime(table, column string) time.Time {
+	var v interface{}
+	if err := s.DB.QueryRow("SELECT MAX(" + column + ") FROM " + table).Scan(&v); err != nil {
+		return time.Time{}
+	}
+	return parseDBTime(v)
+}
+
+// parseDBTime reads a date/time as SQLite returns it: a time value, or text in
+// the forms SQLite's CURRENT_TIMESTAMP and the Go driver write. SQLite's own
+// timestamps are UTC; the result is in local time.
+func parseDBTime(v interface{}) time.Time {
+	var text string
+	switch t := v.(type) {
+	case time.Time:
+		return t.Local()
+	case string:
+		text = t
+	case []byte:
+		text = string(t)
+	default:
+		return time.Time{}
+	}
+	text = strings.TrimSpace(text)
+	if i := strings.Index(text, " m=+"); i > 0 { // Go's monotonic clock suffix
+		text = text[:i]
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02T15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.ParseInLocation(layout, text, time.UTC); err == nil {
+			return t.Local()
+		}
+	}
+	return time.Time{}
+}
+
+// databaseFilePath returns the path of the main database file.
+func (s *Store) databaseFilePath() (string, error) {
+	rows, err := s.DB.Query("PRAGMA database_list")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int
+		var name, file string
+		if err := rows.Scan(&seq, &name, &file); err != nil {
+			return "", err
+		}
+		if name == "main" {
+			return file, nil
+		}
+	}
+	return "", rows.Err()
 }

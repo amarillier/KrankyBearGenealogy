@@ -112,6 +112,34 @@ func (c *Config) ClearRecentDatabases() {
 	c.RecentDatabases = []string{}
 }
 
+// MissingRecentDatabases lists the recent databases whose files no longer exist.
+// A file that cannot be checked for another reason (for example no permission) is
+// not counted as missing. exists is os.Stat in normal use.
+func (c *Config) MissingRecentDatabases(stat func(string) (os.FileInfo, error)) []string {
+	var missing []string
+	for _, db := range c.RecentDatabases {
+		if _, err := stat(db); err != nil && os.IsNotExist(err) {
+			missing = append(missing, db)
+		}
+	}
+	return missing
+}
+
+// RemoveRecentDatabases takes the given paths out of the recent databases list.
+func (c *Config) RemoveRecentDatabases(paths []string) {
+	drop := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		drop[p] = true
+	}
+	kept := make([]string, 0, len(c.RecentDatabases))
+	for _, db := range c.RecentDatabases {
+		if !drop[db] {
+			kept = append(kept, db)
+		}
+	}
+	c.RecentDatabases = kept
+}
+
 // SetLastPersonForDatabase sets the last selected person for a specific database.
 func (c *Config) SetLastPersonForDatabase(dbPath string, personID int64) {
 	if c.LastPersonID == nil {

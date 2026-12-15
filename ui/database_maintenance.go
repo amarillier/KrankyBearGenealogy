@@ -2,37 +2,48 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
+	"genealogy/config"
 	"genealogy/store"
 )
 
 // showDatabaseMaintenanceDialog displays the database maintenance and analysis window
-func showDatabaseMaintenanceDialog(w fyne.Window, s *store.Store) {
+func showDatabaseMaintenanceDialog(w fyne.Window, s *store.Store, cfg *config.Config, reload func(string, ...bool)) {
 	// Create a new window instead of a modal dialog for better UX
-	maintenanceWindow := fyne.CurrentApp().NewWindow("Database Maintenance & Analysis")
+	maintenanceWindow := fyne.CurrentApp().NewWindow("Database Info & Maintenance")
 	
 	// Create tabs for different maintenance operations
+	compareContent, loadCompare := createCompareTab(maintenanceWindow, s, cfg, reload)
+	compareTab := container.NewTabItem("Compare Databases", compareContent)
 	tabs := container.NewAppTabs(
-		container.NewTabItem("Statistics", createStatisticsTab(maintenanceWindow, s)),
+		container.NewTabItem("Info & Statistics", createStatisticsTab(maintenanceWindow, s, cfg)),
+		compareTab,
 		container.NewTabItem("Maintenance", createMaintenanceTab(maintenanceWindow, s)),
 		container.NewTabItem("Analysis", createAnalysisTab(maintenanceWindow, s)),
 	)
 	
 	tabs.SetTabLocation(container.TabLocationTop)
+	tabs.OnSelected = func(t *container.TabItem) {
+		if t == compareTab {
+			loadCompare()
+		}
+	}
 	
 	maintenanceWindow.SetContent(tabs)
-	maintenanceWindow.Resize(fyne.NewSize(900, 700))
+	maintenanceWindow.Resize(fyne.NewSize(1100, 700))
 	maintenanceWindow.Show()
 }
 
 // createStatisticsTab creates the database statistics display tab
-func createStatisticsTab(w fyne.Window, s *store.Store) fyne.CanvasObject {
+func createStatisticsTab(w fyne.Window, s *store.Store, cfg *config.Config) fyne.CanvasObject {
 	statsText := widget.NewLabel("Loading statistics...")
 	statsText.Wrapping = fyne.TextWrapWord
 	statsText.TextStyle.Monospace = true // Use monospace for better formatted output
@@ -42,7 +53,7 @@ func createStatisticsTab(w fyne.Window, s *store.Store) fyne.CanvasObject {
 		refreshBtn.Disable()
 		statsText.SetText("Loading statistics...")
 		go func() {
-			updateStatistics(statsText, s)
+			updateStatistics(statsText, s, cfg)
 			fyne.Do(func() {
 				refreshBtn.Enable()
 			})
@@ -51,19 +62,29 @@ func createStatisticsTab(w fyne.Window, s *store.Store) fyne.CanvasObject {
 	
 	// Initial load in background
 	go func() {
-		updateStatistics(statsText, s)
+		updateStatistics(statsText, s, cfg)
 	}()
 	
+	copyPathBtn := widget.NewButton("Copy File Path", func() {
+		path, err := databaseFilePath(s)
+		if err != nil || path == "" {
+			dialog.ShowError(fmt.Errorf("could not work out the database file path"), w)
+			return
+		}
+		fyne.CurrentApp().Clipboard().SetContent(path)
+		dialog.ShowInformation("Copied", "The database file path was copied:\n\n"+path, w)
+	})
+
 	return container.NewBorder(
 		nil,
-		refreshBtn,
+		container.NewGridWithColumns(2, refreshBtn, copyPathBtn),
 		nil, nil,
 		container.NewScroll(statsText),
 	)
 }
 
 // updateStatistics fetches and displays current database statistics
-func updateStatistics(label *widget.Label, s *store.Store) {
+func updateStatistics(label *widget.Label, s *store.Store, cfg *config.Config) {
 	stats, err := s.GetDatabaseStats()
 	if err != nil {
 		fyne.Do(func() {
@@ -77,16 +98,37 @@ func updateStatistics(label *widget.Label, s *store.Store) {
 	sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")
 	
 	sb.WriteString("📁 Database File:\n")
-	sb.WriteString(fmt.Sprintf("   Size: %.2f MB (%d bytes)\n\n", stats.FileSizeMB, stats.FileSizeBytes))
+	if stats.Path != "" {
+		sb.WriteString(fmt.Sprintf("   Name: %s\n", filepath.Base(stats.Path)))
+		sb.WriteString(fmt.Sprintf("   Full path: %s\n", stats.Path))
+	}
+	sb.WriteString(fmt.Sprintf("   Size: %.2f MB (%d bytes)\n", stats.FileSizeMB, stats.FileSizeBytes))
+	if !stats.FileModified.IsZero() {
+		sb.WriteString(fmt.Sprintf("   File last saved: %s\n", formatInfoTime(stats.FileModified)))
+	}
+	if s.Encrypted() {
+		sb.WriteString("   Password protected: yes 🔒\n")
+	} else {
+		sb.WriteString("   Password protected: no\n")
+	}
+	sb.WriteString("\n")
+
+	sb.WriteString("🧑 Focus Person:\n")
+	sb.WriteString("   " + focusPersonSummary(s, cfg, stats.Path) + "\n\n")
 	
 	sb.WriteString("👥 Records:\n")
 	sb.WriteString(fmt.Sprintf("   People: %d\n", stats.TotalPeople))
 	sb.WriteString(fmt.Sprintf("   Relationships: %d\n", stats.TotalRelationships))
+	sb.WriteString(fmt.Sprintf("   Life Events: %d\n", stats.TotalEvents))
 	sb.WriteString(fmt.Sprintf("   Media Files: %d\n", stats.TotalMedia))
 	sb.WriteString(fmt.Sprintf("   Sources: %d\n", stats.TotalSources))
 	sb.WriteString(fmt.Sprintf("   Citations: %d\n", stats.TotalCitations))
 	sb.WriteString(fmt.Sprintf("   Research Logs: %d\n", stats.TotalResearchLogs))
 	sb.WriteString(fmt.Sprintf("   To-Do Items: %d\n\n", stats.TotalTodos))
+
+	sb.WriteString("🕒 Recent Activity:\n")
+	sb.WriteString(fmt.Sprintf("   Last record change: %s\n", formatInfoTime(stats.LastChange)))
+	sb.WriteString(fmt.Sprintf("   Last life event added: %s\n\n", formatInfoTime(stats.LastEventAdded)))
 	
 	// Data quality issues
 	hasIssues := false
@@ -476,4 +518,66 @@ func createAnalysisTab(w fyne.Window, s *store.Store) fyne.CanvasObject {
 		nil, nil, nil,
 		container.NewScroll(resultText),
 	)
+}
+
+// formatInfoTime shows when something happened, or "never" when it has not.
+func formatInfoTime(t time.Time) string {
+	if t.IsZero() {
+		return "none recorded"
+	}
+	return t.Format("2 Jan 2006, 15:04")
+}
+
+// focusPersonFor returns the focus person's ID saved for the database at path. The
+// settings are keyed by the path the database was opened with, which can differ
+// from the path SQLite reports (symbolic links, case), so paths are compared by
+// the file they point to as well as by text.
+func focusPersonFor(cfg *config.Config, path string) int64 {
+	if cfg == nil || path == "" {
+		return 0
+	}
+	if id := cfg.GetFocusUserForDatabase(path); id != 0 {
+		return id
+	}
+	want := resolvedPath(path)
+	for key, id := range cfg.FocusUserID {
+		if id != 0 && resolvedPath(key) == want {
+			return id
+		}
+	}
+	return 0
+}
+
+func resolvedPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return filepath.Clean(p)
+}
+
+// focusPersonSummary describes the database's focus person ("Name (1931-2001)"),
+// or says that none is set.
+func focusPersonSummary(s *store.Store, cfg *config.Config, path string) string {
+	id := focusPersonFor(cfg, path)
+	if id == 0 {
+		return "not set"
+	}
+	p, err := s.GetPersonByID(id)
+	if err != nil || p == nil {
+		return "not set (the saved person no longer exists)"
+	}
+	name := strings.TrimSpace(p.GivenName + " " + p.Surname)
+	if name == "" {
+		name = "(unnamed)"
+	}
+	birth, death := extractYearFromDate(p.BirthDate), extractYearFromDate(p.DeathDate)
+	switch {
+	case birth > 0 && death > 0:
+		return fmt.Sprintf("%s (%d-%d)", name, birth, death)
+	case birth > 0:
+		return fmt.Sprintf("%s (born %d)", name, birth)
+	case death > 0:
+		return fmt.Sprintf("%s (died %d)", name, death)
+	}
+	return name
 }
